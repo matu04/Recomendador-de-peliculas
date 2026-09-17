@@ -42,3 +42,15 @@ func redisDB() int {
 	}
 	return db
 }
+
+func jwtSecret() string {
+	return getEnv("JWT_SECRET", "")
+}
+
+func jwtExpirationMinutes() int {
+	minutes, err := strconv.Atoi(getEnv("JWT_EXPIRATION_MINUTES", "60"))
+	if err != nil || minutes <= 0 {
+		return 60
+	}
+	return minutes
+}

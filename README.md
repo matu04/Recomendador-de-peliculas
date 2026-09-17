@@ -20,8 +20,11 @@ Implementado y verificado hasta el momento:
   `recommendation_requests`, `recommendations`, `recommendation_feedback`)
   gestionado con migraciones versionadas (`golang-migrate`), aplicadas
   automáticamente al levantar el entorno.
+- Autenticación inicial: registro y login con username/password
+  (contraseña hasheada con Argon2id), emisión de JWT y middleware para
+  validar el token en rutas protegidas futuras.
 
-El resto del flujo (auth, likes, recomendaciones, worker, TMDB, Groq,
+El resto del flujo (likes, recomendaciones, worker, TMDB, Groq,
 frontend Flutter) todavía no está implementado.
 
 ## Requisitos
@@ -31,7 +34,8 @@ frontend Flutter) todavía no está implementado.
 ## Configuración
 
 Copiar `.env.example` a `.env` y completar los valores necesarios
-(por ejemplo, `POSTGRES_PASSWORD`, que se deja vacío en el ejemplo a propósito):
+(por ejemplo, `POSTGRES_PASSWORD` y `JWT_SECRET`, que se dejan vacíos en el
+ejemplo a propósito):
 
 ```bash
 cp .env.example .env
@@ -70,6 +74,26 @@ detalle de cuál falló, por ejemplo:
 ```json
 {"status":"degraded","postgres":"ok","redis":"error: ..."}
 ```
+
+## Registro y login
+
+```bash
+curl -X POST http://localhost:8080/api/v1/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"username":"mateo","password":"clave-segura-123"}'
+```
+
+Devuelve `201 Created` con `{"id":"<uuid>","username":"mateo"}`, o
+`409 Conflict` si el username ya existe.
+
+```bash
+curl -X POST http://localhost:8080/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"mateo","password":"clave-segura-123"}'
+```
+
+Devuelve `200 OK` con `{"token":"<jwt>","expires_at":"..."}`, o
+`401 Unauthorized` si las credenciales son incorrectas.
 
 ## Detener los servicios
 
