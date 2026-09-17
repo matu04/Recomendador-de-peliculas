@@ -198,6 +198,29 @@ Al terminar cada tarea informar brevemente:
 - resultado de la verificación;
 - problemas pendientes.
 
+## Documentación y aprendizaje
+
+Actualizar README.md de forma incremental cuando un cambio afecte cómo
+comprender o ejecutar el proyecto (nuevas variables de entorno, nuevos
+comandos, nuevos endpoints, cambios en cómo levantar el sistema, etc.).
+
+No usar README.md como bitácora: no registrar ahí el historial de tareas
+realizadas, decisiones puntuales ya resueltas ni progreso cronológico. Ese
+contenido va en el informe de cierre de tarea, no en la documentación
+permanente del proyecto.
+
+Al finalizar cada tarea, además del resumen de cierre, explicar lo
+implementado asumiendo conocimientos iniciales de las tecnologías usadas:
+
+1. visión simple: qué se construyó y para qué sirve, en términos no técnicos;
+2. conceptos técnicos relevantes: por qué se tomaron las decisiones de
+   implementación, qué alternativas existían y sus trade-offs;
+3. puntos importantes para una entrevista técnica: qué debería poder
+   explicar y defender el desarrollador sobre este código específico.
+
+No explicar línea por línea lo obvio; priorizar profundidad en las
+decisiones no evidentes. 
+
 ## Idioma
 
 Todo contenido destinado principalmente a personas debe escribirse en español:
