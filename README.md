@@ -16,6 +16,10 @@ Implementado y verificado hasta el momento:
   realmente a PostgreSQL (pgx/v5) y Redis (go-redis/v9).
 - Infraestructura local con Docker Compose: PostgreSQL, Redis y la API,
   con healthchecks y volumen persistente para PostgreSQL.
+- Esquema inicial de PostgreSQL (`users`, `movie_likes`,
+  `recommendation_requests`, `recommendations`, `recommendation_feedback`)
+  gestionado con migraciones versionadas (`golang-migrate`), aplicadas
+  automáticamente al levantar el entorno.
 
 El resto del flujo (auth, likes, recomendaciones, worker, TMDB, Groq,
 frontend Flutter) todavía no está implementado.
@@ -39,10 +43,13 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Esto levanta tres servicios:
+Esto levanta cuatro servicios:
 
 - `postgres` (PostgreSQL 16)
 - `redis` (Redis 7)
+- `migrate` (aplica las migraciones de `backend/migrations` contra
+  PostgreSQL y termina; la API espera a que finalice con éxito antes de
+  arrancar)
 - `api` (API Go, expuesta en el puerto definido por `API_PORT`, por defecto `8080`)
 
 ## Verificar que la API responde

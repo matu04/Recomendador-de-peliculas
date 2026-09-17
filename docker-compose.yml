@@ -25,6 +25,18 @@ services:
       timeout: 3s
       retries: 5
 
+  migrate:
+    image: migrate/migrate:v4.18.3
+    volumes:
+      - ./backend/migrations:/migrations
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command:
+      - "-path=/migrations"
+      - "-database=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:${POSTGRES_PORT:-5432}/${POSTGRES_DB}?sslmode=disable"
+      - "up"
+
   api:
     build:
       context: ./backend
@@ -42,8 +54,8 @@ services:
     ports:
       - "${API_PORT:-8080}:${API_PORT:-8080}"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     healthcheck:
