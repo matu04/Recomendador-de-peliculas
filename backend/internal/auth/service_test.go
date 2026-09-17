@@ -12,7 +12,8 @@ import (
 )
 
 type fakeUserRepository struct {
-	byUsername map[string]users.User
+	byUsername          map[string]users.User
+	findByUsernameCalls int
 }
 
 func newFakeUserRepository() *fakeUserRepository {
@@ -34,6 +35,7 @@ func (f *fakeUserRepository) Create(ctx context.Context, username, passwordHash 
 }
 
 func (f *fakeUserRepository) FindByUsername(ctx context.Context, username string) (users.User, error) {
+	f.findByUsernameCalls++
 	u, ok := f.byUsername[username]
 	if !ok {
 		return users.User{}, users.ErrNotFound
@@ -140,5 +142,33 @@ func TestService_Login_UnknownUsername(t *testing.T) {
 	_, _, err := svc.Login(context.Background(), "no-existe", "cualquier-clave")
 	if !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("se esperaba ErrInvalidCredentials, recibido: %v", err)
+	}
+}
+
+func TestService_Login_InvalidLengthInput(t *testing.T) {
+	cases := []struct {
+		name     string
+		username string
+		password string
+	}{
+		{"username muy corto", "ab", "clave-segura-123"},
+		{"username muy largo", string(make([]byte, maxUsernameLen+1)), "clave-segura-123"},
+		{"password muy corta", "mateo", "corta"},
+		{"password muy larga", "mateo", string(make([]byte, maxPasswordLen+1))},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo := newFakeUserRepository()
+			svc := newTestService(repo)
+
+			_, _, err := svc.Login(context.Background(), c.username, c.password)
+			if !errors.Is(err, ErrInvalidCredentials) {
+				t.Fatalf("se esperaba ErrInvalidCredentials, recibido: %v", err)
+			}
+			if repo.findByUsernameCalls != 0 {
+				t.Fatalf("no se esperaba ninguna consulta al repositorio, hubo %d", repo.findByUsernameCalls)
+			}
+		})
 	}
 }

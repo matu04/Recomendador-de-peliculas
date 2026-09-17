@@ -54,6 +54,14 @@ func (s *Service) Register(ctx context.Context, username, password string) (user
 }
 
 func (s *Service) Login(ctx context.Context, username, password string) (token string, expiresAt time.Time, err error) {
+	// Un username o password fuera de los límites de longitud nunca pudo
+	// haber sido registrado (Register exige los mismos límites), así que se
+	// rechaza antes de tocar la base o ejecutar Argon2id, sin distinguir esta
+	// respuesta de cualquier otra combinación de credenciales inválidas.
+	if !validUsername(username) || !validPassword(password) {
+		return "", time.Time{}, ErrInvalidCredentials
+	}
+
 	user, err := s.repo.FindByUsername(ctx, username)
 	if err != nil {
 		if errors.Is(err, users.ErrNotFound) {

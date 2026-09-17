@@ -20,6 +20,25 @@ const (
 	saltLen       = 16
 )
 
+// Límites de cordura para los parámetros que se decodifican desde un hash
+// almacenado (formato PHC). No exigen igualdad con las constantes actuales
+// -para permitir evolucionar los parámetros a futuro- pero evitan que un
+// password_hash corrupto o manipulado fuerce una llamada a argon2.IDKey con
+// valores absurdos (ej. una asignación de memoria cercana al límite de
+// uint32, que podría agotar la memoria del proceso).
+const (
+	minArgon2Time    = 1
+	maxArgon2Time    = 10
+	minArgon2Memory  = 8 * 1024   // 8 MiB
+	maxArgon2Memory  = 256 * 1024 // 256 MiB
+	minArgon2Threads = 1
+	maxArgon2Threads = 16
+	minSaltLen       = 8
+	maxSaltLen       = 64
+	minHashLen       = 16
+	maxHashLen       = 64
+)
+
 var errInvalidHashFormat = errors.New("formato de hash inválido")
 
 // dummyHash se calcula una única vez y se usa para comparar con un costo
@@ -52,14 +71,13 @@ func HashPassword(password string) (string, error) {
 }
 
 func VerifyPassword(encodedHash, password string) (bool, error) {
-	version, memory, iterations, parallelism, salt, hash, err := decodeHash(encodedHash)
+	_, memory, iterations, parallelism, salt, hash, err := decodeHash(encodedHash)
 	if err != nil {
 		return false, err
 	}
 
 	computed := argon2.IDKey([]byte(password), salt, iterations, memory, parallelism, uint32(len(hash)))
 
-	_ = version
 	return subtle.ConstantTimeCompare(hash, computed) == 1, nil
 }
 
@@ -95,5 +113,31 @@ func decodeHash(encodedHash string) (version int, memory, iterations uint32, par
 		return 0, 0, 0, 0, nil, nil, errInvalidHashFormat
 	}
 
+	if err := validateParams(version, memory, iterations, parallelism, salt, hash); err != nil {
+		return 0, 0, 0, 0, nil, nil, err
+	}
+
 	return version, memory, iterations, parallelism, salt, hash, nil
+}
+
+func validateParams(version int, memory, iterations uint32, parallelism uint8, salt, hash []byte) error {
+	if version != argon2.Version {
+		return errInvalidHashFormat
+	}
+	if iterations < minArgon2Time || iterations > maxArgon2Time {
+		return errInvalidHashFormat
+	}
+	if memory < minArgon2Memory || memory > maxArgon2Memory {
+		return errInvalidHashFormat
+	}
+	if parallelism < minArgon2Threads || parallelism > maxArgon2Threads {
+		return errInvalidHashFormat
+	}
+	if len(salt) < minSaltLen || len(salt) > maxSaltLen {
+		return errInvalidHashFormat
+	}
+	if len(hash) < minHashLen || len(hash) > maxHashLen {
+		return errInvalidHashFormat
+	}
+	return nil
 }

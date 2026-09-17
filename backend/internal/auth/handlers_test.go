@@ -114,6 +114,22 @@ func TestLoginHandler_Success(t *testing.T) {
 	}
 }
 
+func TestRegisterHandler_BodyTooLarge(t *testing.T) {
+	svc := newTestService(newFakeUserRepository())
+	handler := RegisterHandler(svc)
+
+	oversizedPassword := strings.Repeat("a", maxRequestBodyBytes+1)
+	body := bytes.NewBufferString(`{"username":"mateo","password":"` + oversizedPassword + `"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", body)
+	rec := httptest.NewRecorder()
+
+	handler(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status esperado %d, recibido %d", http.StatusBadRequest, rec.Code)
+	}
+}
+
 func TestLoginHandler_WrongCredentials(t *testing.T) {
 	svc := newTestService(newFakeUserRepository())
 
