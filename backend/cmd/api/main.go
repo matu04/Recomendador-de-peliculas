@@ -10,6 +10,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"backend/internal/auth"
+	"backend/internal/movies"
 	"backend/internal/users"
 )
 
@@ -46,13 +47,25 @@ func main() {
 	}
 	ttl := time.Duration(jwtExpirationMinutes()) * time.Minute
 
+	tmdbToken := tmdbAccessToken()
+	if tmdbToken == "" {
+		log.Fatal("TMDB_ACCESS_TOKEN no está configurada")
+	}
+
 	userRepo := users.NewRepository(pool)
 	authService := auth.NewService(userRepo, []byte(secret), ttl)
+
+	moviesProvider := movies.NewTMDBProvider(tmdbToken)
+	moviesService := movies.NewService(moviesProvider)
+
+	requireAuth := auth.RequireAuth([]byte(secret))
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", newHealthHandler(pool.Ping, pingRedis))
 	mux.HandleFunc("POST /api/v1/auth/register", auth.RegisterHandler(authService))
 	mux.HandleFunc("POST /api/v1/auth/login", auth.LoginHandler(authService))
+	mux.Handle("GET /api/v1/movies/popular", requireAuth(movies.PopularHandler(moviesService)))
+	mux.Handle("GET /api/v1/movies/search", requireAuth(movies.SearchHandler(moviesService)))
 
 	addr := ":" + port()
 	log.Printf("api escuchando en %s", addr)

@@ -54,3 +54,7 @@ func jwtExpirationMinutes() int {
 	}
 	return minutes
 }
+
+func tmdbAccessToken() string {
+	return getEnv("TMDB_ACCESS_TOKEN", "")
+}

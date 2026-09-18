@@ -53,6 +53,7 @@ services:
       REDIS_DB: ${REDIS_DB:-0}
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRATION_MINUTES: ${JWT_EXPIRATION_MINUTES:-60}
+      TMDB_ACCESS_TOKEN: ${TMDB_ACCESS_TOKEN}
     ports:
       - "${API_PORT:-8080}:${API_PORT:-8080}"
     depends_on:

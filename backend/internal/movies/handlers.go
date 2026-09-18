@@ -1,0 +1,92 @@
+package movies
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+)
+
+type moviesService interface {
+	Popular(ctx context.Context, page int) (PagedResult, error)
+	Search(ctx context.Context, query string, page int) (PagedResult, error)
+}
+
+type errorResponse struct {
+	Error string `json:"error"`
+}
+
+func PopularHandler(svc moviesService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		page, ok := parsePage(w, r)
+		if !ok {
+			return
+		}
+
+		result, err := svc.Popular(r.Context(), page)
+		writeMoviesResult(w, result, err)
+	}
+}
+
+func SearchHandler(svc moviesService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query().Get("q")
+		if query == "" {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "parámetro q requerido"})
+			return
+		}
+
+		page, ok := parsePage(w, r)
+		if !ok {
+			return
+		}
+
+		result, err := svc.Search(r.Context(), query, page)
+		writeMoviesResult(w, result, err)
+	}
+}
+
+// parsePage lee y valida el parámetro page. Si es inválido escribe la
+// respuesta 400 y devuelve ok=false para que el handler corte ahí.
+func parsePage(w http.ResponseWriter, r *http.Request) (page int, ok bool) {
+	raw := r.URL.Query().Get("page")
+	if raw == "" {
+		return 1, true
+	}
+
+	page, err := strconv.Atoi(raw)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "parámetro page inválido"})
+		return 0, false
+	}
+	if page < minPage || page > maxPage {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "parámetro page inválido"})
+		return 0, false
+	}
+	return page, true
+}
+
+func writeMoviesResult(w http.ResponseWriter, result PagedResult, err error) {
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidPage), errors.Is(err, ErrEmptyQuery):
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "parámetros inválidos"})
+		case errors.Is(err, ErrUpstream):
+			log.Printf("error consultando TMDB: %v", err)
+			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "error consultando el catálogo de películas"})
+		default:
+			log.Printf("error inesperado en movies: %v", err)
+			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "error interno"})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(body)
+}

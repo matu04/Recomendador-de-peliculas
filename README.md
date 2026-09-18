@@ -21,11 +21,15 @@ Implementado y verificado hasta el momento:
   gestionado con migraciones versionadas (`golang-migrate`), aplicadas
   automáticamente al levantar el entorno.
 - Autenticación inicial: registro y login con username/password
-  (contraseña hasheada con Argon2id), emisión de JWT y middleware para
-  validar el token en rutas protegidas futuras.
+  (contraseña hasheada con Argon2id), emisión de JWT y middleware que
+  protege rutas mediante el token.
+- Catálogo de películas: `GET /api/v1/movies/popular` y
+  `GET /api/v1/movies/search?q=...`, protegidos con JWT, que consultan
+  TMDB desde el backend (nunca desde el frontend) usando el API Read
+  Access Token como Bearer token. No se persiste el catálogo de TMDB.
 
-El resto del flujo (likes, recomendaciones, worker, TMDB, Groq,
-frontend Flutter) todavía no está implementado.
+El resto del flujo (likes, recomendaciones, worker, Groq, frontend
+Flutter) todavía no está implementado.
 
 ## Requisitos
 
@@ -34,8 +38,10 @@ frontend Flutter) todavía no está implementado.
 ## Configuración
 
 Copiar `.env.example` a `.env` y completar los valores necesarios
-(por ejemplo, `POSTGRES_PASSWORD` y `JWT_SECRET`, que se dejan vacíos en el
-ejemplo a propósito):
+(por ejemplo, `POSTGRES_PASSWORD`, `JWT_SECRET` y `TMDB_ACCESS_TOKEN`,
+que se dejan vacíos en el ejemplo a propósito). `TMDB_ACCESS_TOKEN` es el
+API Read Access Token de TMDB (no la API key v3); se usa como Bearer
+token desde el backend y nunca se expone al frontend:
 
 ```bash
 cp .env.example .env
@@ -94,6 +100,29 @@ curl -X POST http://localhost:8080/api/v1/auth/login \
 
 Devuelve `200 OK` con `{"token":"<jwt>","expires_at":"..."}`, o
 `401 Unauthorized` si las credenciales son incorrectas.
+
+## Catálogo de películas (TMDB)
+
+Requieren el header `Authorization: Bearer <jwt>` obtenido en el login.
+
+```bash
+curl http://localhost:8080/api/v1/movies/popular \
+  -H "Authorization: Bearer <jwt>"
+
+curl "http://localhost:8080/api/v1/movies/search?q=matrix" \
+  -H "Authorization: Bearer <jwt>"
+```
+
+Ambos aceptan `?page=` (por defecto `1`, rango válido `1`-`500`).
+Devuelven `200 OK` con `{"page":...,"total_pages":...,"total_results":...,"results":[{"id":...,"title":"...","poster_path":"...","overview":"...","release_date":"..."}]}`.
+
+Respuestas de error:
+
+- `401 Unauthorized` si falta el JWT o es inválido.
+- `400 Bad Request` si `page` no es numérico o está fuera de `1`-`500`,
+  o si `search` no recibe `q`.
+- `502 Bad Gateway` si TMDB no responde correctamente (timeout, error de
+  red o respuesta no exitosa); el detalle no se expone al cliente.
 
 ## Detener los servicios
 
