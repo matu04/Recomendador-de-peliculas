@@ -18,3 +18,16 @@ type PagedResult struct {
 	TotalResults int     `json:"total_results"`
 	Results      []Movie `json:"results"`
 }
+
+// SearchCandidate es un resultado de búsqueda con los campos que
+// recommendations necesita para identificar una película. No es un DTO
+// del cliente (no tiene tags JSON). PosterPath es nil cuando TMDB no
+// tiene poster; ReleaseDate llega tal cual la envía TMDB y puede estar
+// vacía o ser inválida: el consumidor decide qué hacer con eso.
+type SearchCandidate struct {
+	ID            int
+	Title         string
+	OriginalTitle string
+	ReleaseDate   string
+	PosterPath    *string
+}

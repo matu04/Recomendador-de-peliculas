@@ -24,6 +24,13 @@ const providerTimeout = 5 * time.Second
 // Nunca se expone el detalle interno al cliente HTTP; solo se loguea.
 var ErrUpstream = errors.New("error consultando TMDB")
 
+// ErrUpstreamPermanent se envuelve JUNTO con ErrUpstream (errors.Is cumple
+// con ambos) cuando TMDB rechazó la solicitud de forma definitiva: un 4xx
+// distinto de 408 y 429 (credenciales inválidas, parámetros mal formados).
+// Reintentar no lo arregla. Cualquier ErrUpstream sin este marcador
+// (timeout, red, 429, 5xx, respuesta ilegible) se considera temporal.
+var ErrUpstreamPermanent = errors.New("rechazo definitivo de TMDB")
+
 // tmdbResponse es la forma cruda de la respuesta de TMDB para
 // /movie/popular y /search/movie. Solo se leen los campos que interesan.
 type tmdbResponse struct {
@@ -36,6 +43,8 @@ type tmdbResponse struct {
 		PosterPath  string `json:"poster_path"`
 		Overview    string `json:"overview"`
 		ReleaseDate string `json:"release_date"`
+		// Solo lo usa SearchCandidates; Movie (el DTO al cliente) no lo expone.
+		OriginalTitle string `json:"original_title"`
 	} `json:"results"`
 }
 
@@ -66,29 +75,40 @@ func (p *TMDBProvider) Search(ctx context.Context, query string, page int) (Page
 	})
 }
 
+// SearchCandidates busca películas por título (solo la primera página) y
+// devuelve los campos que necesita recommendations para identificar una
+// película de forma confiable. Es una operación aparte de Search para no
+// cambiar el DTO Movie que ve el cliente.
+func (p *TMDBProvider) SearchCandidates(ctx context.Context, query string) ([]SearchCandidate, error) {
+	parsed, err := p.fetch(ctx, "/search/movie", url.Values{
+		"query": {query},
+		"page":  {"1"},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	candidates := make([]SearchCandidate, 0, len(parsed.Results))
+	for _, r := range parsed.Results {
+		c := SearchCandidate{
+			ID:            r.ID,
+			Title:         r.Title,
+			OriginalTitle: r.OriginalTitle,
+			ReleaseDate:   r.ReleaseDate,
+		}
+		if r.PosterPath != "" {
+			poster := r.PosterPath
+			c.PosterPath = &poster
+		}
+		candidates = append(candidates, c)
+	}
+	return candidates, nil
+}
+
 func (p *TMDBProvider) get(ctx context.Context, path string, query url.Values) (PagedResult, error) {
-	reqURL := p.baseURL + path + "?" + query.Encode()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	parsed, err := p.fetch(ctx, path, query)
 	if err != nil {
-		return PagedResult{}, fmt.Errorf("%w: creando la petición: %v", ErrUpstream, err)
-	}
-	req.Header.Set("Authorization", "Bearer "+p.accessToken)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return PagedResult{}, fmt.Errorf("%w: %v", ErrUpstream, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return PagedResult{}, fmt.Errorf("%w: status %d", ErrUpstream, resp.StatusCode)
-	}
-
-	var parsed tmdbResponse
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return PagedResult{}, fmt.Errorf("%w: respuesta inválida: %v", ErrUpstream, err)
+		return PagedResult{}, err
 	}
 
 	result := PagedResult{
@@ -107,4 +127,45 @@ func (p *TMDBProvider) get(ctx context.Context, path string, query url.Values) (
 		})
 	}
 	return result, nil
+}
+
+// fetch hace la petición GET y decodifica la respuesta cruda de TMDB. Todos
+// los errores envuelven ErrUpstream; los rechazos definitivos además
+// ErrUpstreamPermanent (ver isPermanentStatus).
+func (p *TMDBProvider) fetch(ctx context.Context, path string, query url.Values) (tmdbResponse, error) {
+	reqURL := p.baseURL + path + "?" + query.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return tmdbResponse{}, fmt.Errorf("%w: creando la petición: %v", ErrUpstream, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+p.accessToken)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return tmdbResponse{}, fmt.Errorf("%w: %v", ErrUpstream, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if isPermanentStatus(resp.StatusCode) {
+			return tmdbResponse{}, fmt.Errorf("%w: status %d: %w", ErrUpstream, resp.StatusCode, ErrUpstreamPermanent)
+		}
+		return tmdbResponse{}, fmt.Errorf("%w: status %d", ErrUpstream, resp.StatusCode)
+	}
+
+	var parsed tmdbResponse
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return tmdbResponse{}, fmt.Errorf("%w: respuesta inválida: %v", ErrUpstream, err)
+	}
+	return parsed, nil
+}
+
+// isPermanentStatus: un 4xx es un rechazo que reintentar no arregla, salvo
+// 408 (timeout de la petición) y 429 (rate limit), que son temporales.
+func isPermanentStatus(status int) bool {
+	return status >= 400 && status < 500 &&
+		status != http.StatusRequestTimeout &&
+		status != http.StatusTooManyRequests
 }
