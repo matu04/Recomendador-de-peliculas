@@ -12,6 +12,7 @@ import (
 	"backend/internal/auth"
 	"backend/internal/likes"
 	"backend/internal/movies"
+	"backend/internal/recommendations"
 	"backend/internal/users"
 )
 
@@ -62,6 +63,10 @@ func main() {
 	likeRepo := likes.NewRepository(pool)
 	likeService := likes.NewService(likeRepo)
 
+	recommendationRepo := recommendations.NewRepository(pool)
+	recommendationQueue := recommendations.NewRedisQueue(rdb)
+	recommendationService := recommendations.NewService(recommendationRepo, recommendationQueue)
+
 	requireAuth := auth.RequireAuth([]byte(secret))
 
 	mux := http.NewServeMux()
@@ -73,6 +78,8 @@ func main() {
 	mux.Handle("PUT /api/v1/likes/{tmdb_movie_id}", requireAuth(likes.LikeHandler(likeService)))
 	mux.Handle("DELETE /api/v1/likes/{tmdb_movie_id}", requireAuth(likes.UnlikeHandler(likeService)))
 	mux.Handle("GET /api/v1/likes", requireAuth(likes.ListLikesHandler(likeService)))
+	mux.Handle("POST /api/v1/recommendations", requireAuth(recommendations.CreateRequestHandler(recommendationService)))
+	mux.Handle("GET /api/v1/recommendations/{request_id}", requireAuth(recommendations.GetStatusHandler(recommendationService)))
 
 	addr := ":" + port()
 	log.Printf("api escuchando en %s", addr)

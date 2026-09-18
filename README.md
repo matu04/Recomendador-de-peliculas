@@ -32,9 +32,17 @@ Implementado y verificado hasta el momento:
   siempre del token. Se persiste únicamente un snapshot mínimo de la
   película (`title`, `poster_path`), sin acoplar `likes` al módulo
   `movies` ni volver a consultar TMDB al dar like.
+- Núcleo asíncrono de recomendaciones (sin Groq todavía): un worker Go
+  separado (`cmd/worker`, mismo binario base que la API vía Docker
+  multi-stage) consume solicitudes desde Redis y las lleva de `PENDING`
+  a `PROCESSING` en PostgreSQL. `POST /api/v1/recommendations` y
+  `GET /api/v1/recommendations/{request_id}` ya están protegidos con
+  JWT y aislados por usuario. Ver la sección **Recomendaciones** más
+  abajo para el detalle del diseño de la cola.
 
-El resto del flujo (recomendaciones, worker, Groq, frontend Flutter)
-todavía no está implementado.
+El resto del flujo (Groq, generación real de la recomendación, listado
+de recomendaciones completadas, frontend Flutter) todavía no está
+implementado.
 
 ## Requisitos
 
@@ -58,7 +66,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Esto levanta cuatro servicios:
+Esto levanta cinco servicios:
 
 - `postgres` (PostgreSQL 16)
 - `redis` (Redis 7)
@@ -66,6 +74,9 @@ Esto levanta cuatro servicios:
   PostgreSQL y termina; la API espera a que finalice con éxito antes de
   arrancar)
 - `api` (API Go, expuesta en el puerto definido por `API_PORT`, por defecto `8080`)
+- `worker` (worker Go que consume `recommendations:pending` en Redis;
+  mismo `Dockerfile` que `api`, mediante build multi-stage con un target
+  distinto para cada binario)
 
 ## Verificar que la API responde
 
@@ -163,6 +174,113 @@ Respuestas de error:
 - `401 Unauthorized` si falta el JWT o es inválido.
 - `400 Bad Request` si `tmdb_movie_id` no es un entero positivo, o si
   (en `PUT`) `title` falta o queda vacío tras quitar espacios.
+
+## Recomendaciones (checkpoint sin Groq)
+
+Este checkpoint prueba la tubería completa `API → PostgreSQL → Redis →
+worker → PostgreSQL` sin todavía generar una recomendación real: el
+worker lleva la solicitud de `PENDING` a `PROCESSING` y ahí se detiene.
+La generación real vía Groq, con las transiciones restantes del estado
+(`PROCESSING → COMPLETED/FAILED/RETRYING`), se implementa en el próximo
+bloque.
+
+```bash
+curl -X POST http://localhost:8080/api/v1/recommendations \
+  -H "Authorization: Bearer <jwt>"
+
+curl http://localhost:8080/api/v1/recommendations/<request_id> \
+  -H "Authorization: Bearer <jwt>"
+```
+
+`POST` no recibe body. Responde `202 Accepted` con
+`{"request_id":"...","status":"PENDING"}`. Si el encolado en Redis falla,
+la solicitud queda persistida como `FAILED` (con el motivo en
+`last_error`) y la API responde `503 Service Unavailable` incluyendo el
+mismo `request_id`, para que se pueda consultar su estado igual.
+
+`GET` responde `200 OK` con:
+
+```json
+{
+  "request_id": "...",
+  "status": "PENDING|PROCESSING|RETRYING|COMPLETED|FAILED",
+  "attempts": 0,
+  "last_error": null,
+  "created_at": "...",
+  "updated_at": "..."
+}
+```
+
+`404 Not Found` si la solicitud no existe **o** pertenece a otro
+usuario (mismo criterio que en likes: no se distingue, para no filtrar
+existencia de recursos ajenos). `400 Bad Request` si `request_id` no es
+un UUID válido.
+
+### Diseño de la cola en Redis
+
+Dos listas, no una: `recommendations:pending` y
+`recommendations:processing`.
+
+- El worker reclama trabajo con `BLMOVE pending processing LEFT RIGHT
+  <timeout>` (comando vigente de Redis; reemplaza al `BRPOPLPUSH`
+  deprecado desde 6.2). El mensaje sale de `pending` y entra a
+  `processing` de forma atómica — nunca desaparece "en el aire".
+- Tras un resultado definitivo (la transición en PostgreSQL tuvo éxito,
+  o la solicitud ya no estaba `PENDING`), el worker hace `Ack` (`LREM`)
+  y lo saca de `processing`.
+- Si `PostgreSQL` falla con un error real de infraestructura durante la
+  transición, el worker **no** ackea: devuelve el mensaje de
+  `processing` a `pending` con `Requeue` (`LMOVE`) y espera un breve
+  backoff antes de continuar, para no generar un hot loop si la base
+  sigue caída. Este caso no incrementa `attempts`, porque no hubo un
+  intento real de procesamiento.
+- Al arrancar, el worker recupera con `ReclaimAbandoned` todo lo que
+  haya quedado en `processing` (restos de una corrida anterior que
+  murió a mitad de camino) y lo devuelve a `pending`.
+
+Esta recuperación al arranque se apoya explícitamente en que corre un
+único worker: si hay algo en `processing` al iniciar, solo puede ser un
+resto de este mismo proceso en una corrida anterior. **Deja de ser
+válida si en el futuro se ejecuta más de un worker**, y debería
+reemplazarse por un mecanismo que distinga trabajo "en curso" de
+"abandonado" (por ejemplo, Redis Streams con `XPENDING`/`XCLAIM`).
+
+### Garantías de entrega (y sus límites)
+
+Desde que un mensaje entra correctamente a Redis, el diseño evita el pop
+destructivo inmediato de un `BLPOP` simple: pasar por `pending` →
+`processing` (en vez de desaparecer al ser tomado) es lo que permite
+recuperar un mensaje si el worker muere antes de confirmarlo. Aun así:
+
+- **Pueden existir duplicados** (el mismo mensaje procesado más de una
+  vez a nivel de cola). `ClaimForProcessing` en PostgreSQL
+  (`UPDATE ... WHERE status='PENDING'`) hace que esos duplicados sean
+  inocuos *respecto a la transición* `PENDING → PROCESSING`: como mucho
+  una sola transición prospera por solicitud, sin importar cuántas veces
+  su `request_id` haya entrado a la cola.
+- **No ofrecemos *exactly-once***: nada impide que un `request_id`
+  entre más de una vez a `pending` (crash + reclamo al arranque, u otro
+  bug productor), aunque el efecto de más de una entrada sea inocuo por
+  el punto anterior.
+- **No afirmamos una garantía *at-least-once* incondicional de punta a
+  punta.** Hay ventanas de fallo conocidas y deliberadamente aceptadas
+  para este checkpoint:
+  - si el `Ack` posterior a una transición `PENDING → PROCESSING`
+    exitosa falla (por ejemplo, un error transitorio de Redis), el
+    mensaje puede quedar en `processing` sin reintentarse hasta el
+    próximo reinicio del worker (no se pierde ni se duplica, pero queda
+    detenido);
+  - si el `Enqueue` inicial falla **y** el intento posterior de marcar
+    la solicitud como `FAILED` también falla, puede quedar una
+    solicitud `PENDING` en PostgreSQL que nunca llegó a entrar a Redis
+    — invisible para `ReclaimAbandoned` o cualquier reinicio del
+    worker, porque nunca estuvo en la cola.
+
+Estas limitaciones se aceptan deliberadamente para el alcance de este
+checkpoint. Cerrarlas por completo requeriría mecanismos adicionales
+(por ejemplo, reconciliación periódica entre PostgreSQL y Redis, un
+patrón outbox, o un *visibility timeout* con reclamo automático) que
+quedan fuera de este alcance.
 
 ## Detener los servicios
 
