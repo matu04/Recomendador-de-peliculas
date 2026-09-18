@@ -65,7 +65,7 @@ func (p *Processor) Run(ctx context.Context) {
 }
 
 // processOne ejecuta un ciclo: reclamar un request_id de la cola,
-// intentar la transición PENDING -> PROCESSING en PostgreSQL, y resolver
+// intentar la transición a PROCESSING en PostgreSQL, y resolver
 // el estado del mensaje en Redis según el resultado.
 func (p *Processor) processOne(ctx context.Context) error {
 	requestID, ok, err := p.queue.Claim(ctx, claimTimeout)
@@ -94,11 +94,12 @@ func (p *Processor) processOne(ctx context.Context) error {
 		return err
 	}
 
-	// claimed=false: la request ya no estaba PENDING (duplicado en la
-	// cola, o ya fue procesada). No es un error: se ackea igual, porque
-	// no hay nada más que hacer con este mensaje.
+	// claimed=false: la request no existe o ya está en un estado terminal
+	// (COMPLETED/FAILED): duplicado en la cola o ya procesada. No es un
+	// error: se ackea igual, porque no hay nada más que hacer con este
+	// mensaje.
 	if !claimed {
-		log.Printf("request %s ya no estaba PENDING, se descarta el duplicado", requestID)
+		log.Printf("request %s ya estaba en un estado terminal o no existe, se descarta el mensaje", requestID)
 	}
 
 	if err := p.queue.Ack(ctx, requestID); err != nil {

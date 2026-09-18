@@ -226,7 +226,7 @@ Dos listas, no una: `recommendations:pending` y
   deprecado desde 6.2). El mensaje sale de `pending` y entra a
   `processing` de forma atómica — nunca desaparece "en el aire".
 - Tras un resultado definitivo (la transición en PostgreSQL tuvo éxito,
-  o la solicitud ya no estaba `PENDING`), el worker hace `Ack` (`LREM`)
+  o la solicitud ya estaba en un estado terminal), el worker hace `Ack` (`LREM`)
   y lo saca de `processing`.
 - Si `PostgreSQL` falla con un error real de infraestructura durante la
   transición, el worker **no** ackea: devuelve el mensaje de
@@ -245,42 +245,61 @@ válida si en el futuro se ejecuta más de un worker**, y debería
 reemplazarse por un mecanismo que distinga trabajo "en curso" de
 "abandonado" (por ejemplo, Redis Streams con `XPENDING`/`XCLAIM`).
 
+### Máquina de estados en PostgreSQL
+
+Todas las transiciones son `UPDATE` con guard sobre el estado de origen,
+así un intento tardío o un mensaje duplicado no puede pisar un estado ya
+resuelto:
+
+| Transición | Origen permitido |
+|---|---|
+| `→ PROCESSING` (`ClaimForProcessing`, suma `attempts`) | `PENDING`, `RETRYING`, `PROCESSING` |
+| `→ RETRYING` (`MarkRetrying`) | `PROCESSING` |
+| `→ FAILED` (`MarkProcessingFailed`) | `PROCESSING` |
+| `→ FAILED` (`MarkFailed`, falló el enqueue inicial) | `PENDING` |
+| `→ COMPLETED` (`Complete`) | `PROCESSING` |
+
+`Complete` guarda la recomendación y marca la request `COMPLETED` en una
+sola transacción, y `recommendations.request_id` es `UNIQUE`: una request
+tiene como máximo una recomendación. `COMPLETED` y `FAILED` son terminales.
+
+Reclamar desde `PROCESSING` es lo que permite recuperar una request cuyo
+worker murió a mitad de un intento (el mensaje vuelve a `pending` por
+`ReclaimAbandoned` y el nuevo claim la retoma; cuenta como un intento
+más). Como consecuencia, `ClaimForProcessing` **ya no impide por sí solo**
+que dos claims concurrentes sobre una request `PROCESSING` ganen ambos: la
+exclusión mutua descansa en el invariante de un único worker secuencial.
+
 ### Garantías de entrega (y sus límites)
 
-Desde que un mensaje entra correctamente a Redis, el diseño evita el pop
-destructivo inmediato de un `BLPOP` simple: pasar por `pending` →
-`processing` (en vez de desaparecer al ser tomado) es lo que permite
-recuperar un mensaje si el worker muere antes de confirmarlo. Aun así:
+Desde que un mensaje entra correctamente a Redis, pasar por `pending` →
+`processing` (en vez de desaparecer al ser tomado, como con un `BLPOP`
+simple) y recuperar lo que quedó en `processing` al reiniciar permite,
+**bajo los invariantes actuales** (un único worker secuencial, Redis sin
+pérdida de datos), recuperar trabajo abandonado. No es una garantía
+absoluta:
 
-- **Pueden existir duplicados** (el mismo mensaje procesado más de una
-  vez a nivel de cola). `ClaimForProcessing` en PostgreSQL
-  (`UPDATE ... WHERE status='PENDING'`) hace que esos duplicados sean
-  inocuos *respecto a la transición* `PENDING → PROCESSING`: como mucho
-  una sola transición prospera por solicitud, sin importar cuántas veces
-  su `request_id` haya entrado a la cola.
-- **No ofrecemos *exactly-once***: nada impide que un `request_id`
-  entre más de una vez a `pending` (crash + reclamo al arranque, u otro
-  bug productor), aunque el efecto de más de una entrada sea inocuo por
-  el punto anterior.
+- **No ofrecemos *exactly-once***: un mismo `request_id` puede procesarse
+  más de una vez a nivel de cola (crash + reclamo al arranque, u otro bug
+  productor). Los duplicados sobre una request ya `COMPLETED`/`FAILED` son
+  inocuos porque esos estados no se reclaman.
+- **No ofrecemos durabilidad absoluta de la cola**: Redis no es fuente de
+  verdad y su persistencia depende de su configuración.
 - **No afirmamos una garantía *at-least-once* incondicional de punta a
-  punta.** Hay ventanas de fallo conocidas y deliberadamente aceptadas
-  para este checkpoint:
-  - si el `Ack` posterior a una transición `PENDING → PROCESSING`
-    exitosa falla (por ejemplo, un error transitorio de Redis), el
-    mensaje puede quedar en `processing` sin reintentarse hasta el
-    próximo reinicio del worker (no se pierde ni se duplica, pero queda
-    detenido);
+  punta.** Hay ventanas de fallo conocidas y deliberadamente aceptadas:
+  - si el `Ack` posterior al resultado falla (por ejemplo, un error
+    transitorio de Redis), el mensaje puede quedar en `processing` sin
+    reintentarse hasta el próximo reinicio del worker;
   - si el `Enqueue` inicial falla **y** el intento posterior de marcar
     la solicitud como `FAILED` también falla, puede quedar una
     solicitud `PENDING` en PostgreSQL que nunca llegó a entrar a Redis
     — invisible para `ReclaimAbandoned` o cualquier reinicio del
     worker, porque nunca estuvo en la cola.
 
-Estas limitaciones se aceptan deliberadamente para el alcance de este
-checkpoint. Cerrarlas por completo requeriría mecanismos adicionales
-(por ejemplo, reconciliación periódica entre PostgreSQL y Redis, un
-patrón outbox, o un *visibility timeout* con reclamo automático) que
-quedan fuera de este alcance.
+Cerrar estas ventanas por completo requeriría mecanismos adicionales
+(reconciliación periódica entre PostgreSQL y Redis, un patrón outbox, o
+un *visibility timeout* con reclamo automático) que quedan fuera de este
+alcance.
 
 ## Detener los servicios
 

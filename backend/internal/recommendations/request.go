@@ -27,3 +27,13 @@ type Request struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
+
+// Recommendation es el resultado final de una request: snapshot mínimo de
+// la película (mismo criterio que en likes) más la justificación. PosterPath
+// es nullable porque TMDB no siempre tiene poster.
+type Recommendation struct {
+	TMDBMovieID int
+	Title       string
+	PosterPath  *string
+	Reasoning   string
+}

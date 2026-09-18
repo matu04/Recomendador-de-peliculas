@@ -48,17 +48,33 @@ func (r *Repository) MarkFailed(ctx context.Context, id uuid.UUID, lastError str
 	return tag.RowsAffected() > 0, nil
 }
 
-// ClaimForProcessing es la transición atómica PENDING -> PROCESSING. El
-// WHERE status='PENDING' es lo que garantiza que, aun con múltiples
-// llamadas concurrentes para el mismo id (duplicados en la cola, o en el
-// futuro múltiples workers), como mucho una sola transición prospera.
-// Incrementa attempts porque representa el comienzo de un intento real de
-// procesamiento.
+// ClaimForProcessing inicia un intento de procesamiento: deja la request
+// en PROCESSING e incrementa attempts. Acepta tres estados de origen:
+//   - PENDING: primer intento.
+//   - RETRYING: nuevo intento tras un fallo temporal.
+//   - PROCESSING: recuperación tras un crash. Si el worker murió a mitad de
+//     un intento, la request quedó en PROCESSING y ReclaimAbandoned devolvió
+//     su mensaje a la cola; el nuevo claim debe poder retomarla. Cuenta como
+//     un intento más, lo que acota el reproceso de un "poison pill".
+//
+// Las requests COMPLETED o FAILED nunca se reclaman (ok=false): es lo que
+// vuelve inocuo un mensaje duplicado en la cola.
+//
+// IMPORTANTE: como PROCESSING es reclamable, este UPDATE ya no garantiza
+// por sí solo que dos claims concurrentes no ganen ambos. La exclusión
+// mutua descansa en el invariante de un único worker secuencial (el mismo
+// del que depende ReclaimAbandoned). Con más de un worker habría que
+// distinguir "en curso" de "abandonado" (por ejemplo con un timestamp de
+// claim o un lease).
 func (r *Repository) ClaimForProcessing(ctx context.Context, id uuid.UUID) (Request, bool, error) {
 	req, err := scanRequest(r.pool.QueryRow(ctx,
 		`UPDATE recommendation_requests
 		 SET status = 'PROCESSING'::recommendation_status, attempts = attempts + 1, updated_at = now()
-		 WHERE id = $1 AND status = 'PENDING'::recommendation_status
+		 WHERE id = $1 AND status IN (
+		     'PENDING'::recommendation_status,
+		     'RETRYING'::recommendation_status,
+		     'PROCESSING'::recommendation_status
+		 )
 		 RETURNING id, user_id, status, attempts, last_error, created_at, updated_at`,
 		id,
 	))
@@ -69,6 +85,81 @@ func (r *Repository) ClaimForProcessing(ctx context.Context, id uuid.UUID) (Requ
 		return Request{}, false, err
 	}
 	return req, true, nil
+}
+
+// MarkRetrying pasa PROCESSING -> RETRYING tras un fallo temporal del
+// intento en curso. ok=false significa que la request ya no estaba en
+// PROCESSING (por ejemplo, ya terminó): no se modifica nada.
+func (r *Repository) MarkRetrying(ctx context.Context, id uuid.UUID, lastError string) (bool, error) {
+	return r.transitionFromProcessing(ctx, id, StatusRetrying, lastError)
+}
+
+// MarkProcessingFailed pasa PROCESSING -> FAILED: error definitivo o
+// intentos agotados. Es distinto de MarkFailed, que solo aplica a una
+// request PENDING que nunca llegó a la cola.
+func (r *Repository) MarkProcessingFailed(ctx context.Context, id uuid.UUID, lastError string) (bool, error) {
+	return r.transitionFromProcessing(ctx, id, StatusFailed, lastError)
+}
+
+func (r *Repository) transitionFromProcessing(ctx context.Context, id uuid.UUID, to Status, lastError string) (bool, error) {
+	tag, err := r.pool.Exec(ctx,
+		`UPDATE recommendation_requests
+		 SET status = $2::recommendation_status, last_error = $3, updated_at = now()
+		 WHERE id = $1 AND status = 'PROCESSING'::recommendation_status`,
+		id, string(to), lastError,
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// Complete persiste la recomendación y deja la request en COMPLETED en una
+// única transacción: nunca queda una request COMPLETED sin recomendación
+// ni una recomendación sin que la request esté COMPLETED.
+//
+// El UPDATE con guard status='PROCESSING' va primero: toma el lock de la
+// fila (serializa Completes concurrentes) y decide si corresponde
+// continuar. ok=false significa que la request no estaba en PROCESSING
+// (ya COMPLETED, FAILED, o un intento tardío): no se inserta nada y el
+// caller debe tratarlo como "nada que hacer", no como error.
+//
+// Si el INSERT falla (incluida una violación de UNIQUE(request_id), que
+// aquí indicaría un estado inconsistente) se hace rollback y la request
+// sigue en PROCESSING.
+func (r *Repository) Complete(ctx context.Context, id uuid.UUID, rec Recommendation) (bool, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx) // no-op si ya se hizo Commit
+
+	tag, err := tx.Exec(ctx,
+		`UPDATE recommendation_requests
+		 SET status = 'COMPLETED'::recommendation_status, last_error = NULL, updated_at = now()
+		 WHERE id = $1 AND status = 'PROCESSING'::recommendation_status`,
+		id,
+	)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+
+	_, err = tx.Exec(ctx,
+		`INSERT INTO recommendations (request_id, tmdb_movie_id, title, poster_path, reasoning)
+		 VALUES ($1, $2, $3, $4, $5)`,
+		id, rec.TMDBMovieID, rec.Title, rec.PosterPath, rec.Reasoning,
+	)
+	if err != nil {
+		return false, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // GetByIDForUser devuelve ErrNotFound tanto si el id no existe como si
