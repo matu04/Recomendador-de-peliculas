@@ -21,16 +21,26 @@ const (
 var ErrQueue = errors.New("error en la cola de recomendaciones")
 
 type RedisQueue struct {
-	client *redis.Client
+	client        *redis.Client
+	pendingKey    string
+	processingKey string
 }
 
+// NewRedisQueue usa las claves de producción (pendingKey y processingKey).
 func NewRedisQueue(client *redis.Client) *RedisQueue {
-	return &RedisQueue{client: client}
+	return newRedisQueueWithKeys(client, pendingKey, processingKey)
+}
+
+// newRedisQueueWithKeys permite usar otras claves. Solo lo usan los tests de
+// integración, que trabajan con claves exclusivas por test para no tocar nunca
+// las de un worker real.
+func newRedisQueueWithKeys(client *redis.Client, pending, processing string) *RedisQueue {
+	return &RedisQueue{client: client, pendingKey: pending, processingKey: processing}
 }
 
 // Enqueue agrega un request_id al final de la lista de pendientes.
 func (q *RedisQueue) Enqueue(ctx context.Context, requestID uuid.UUID) error {
-	if err := q.client.RPush(ctx, pendingKey, requestID.String()).Err(); err != nil {
+	if err := q.client.RPush(ctx, q.pendingKey, requestID.String()).Err(); err != nil {
 		return fmt.Errorf("%w: %v", ErrQueue, err)
 	}
 	return nil
@@ -42,7 +52,7 @@ func (q *RedisQueue) Enqueue(ctx context.Context, requestID uuid.UUID) error {
 // ok=false (sin error) significa que no había nada para reclamar dentro
 // del timeout dado.
 func (q *RedisQueue) Claim(ctx context.Context, timeout time.Duration) (requestID uuid.UUID, ok bool, err error) {
-	val, err := q.client.BLMove(ctx, pendingKey, processingKey, "LEFT", "RIGHT", timeout).Result()
+	val, err := q.client.BLMove(ctx, q.pendingKey, q.processingKey, "LEFT", "RIGHT", timeout).Result()
 	if errors.Is(err, redis.Nil) {
 		return uuid.UUID{}, false, nil
 	}
@@ -56,7 +66,7 @@ func (q *RedisQueue) Claim(ctx context.Context, timeout time.Duration) (requestI
 		// inválido: si no lo limpiamos acá, queda varado ahí para siempre
 		// (ReclaimAbandoned solo lo devuelve a pending en cada reinicio,
 		// donde se vuelve a intentar parsear y se vuelve a atascar).
-		if remErr := q.client.LRem(ctx, processingKey, 1, val).Err(); remErr != nil {
+		if remErr := q.client.LRem(ctx, q.processingKey, 1, val).Err(); remErr != nil {
 			return uuid.UUID{}, false, fmt.Errorf(
 				"%w: mensaje inválido en la cola (%v); además no se pudo remover de processing: %v",
 				ErrQueue, parseErr, remErr,
@@ -71,7 +81,7 @@ func (q *RedisQueue) Claim(ctx context.Context, timeout time.Duration) (requestI
 // (procesado con éxito, o ya no corresponde procesarlo). Es distinto de
 // Requeue: Ack asume que ya no hace falta reintentar este ciclo.
 func (q *RedisQueue) Ack(ctx context.Context, requestID uuid.UUID) error {
-	if err := q.client.LRem(ctx, processingKey, 1, requestID.String()).Err(); err != nil {
+	if err := q.client.LRem(ctx, q.processingKey, 1, requestID.String()).Err(); err != nil {
 		return fmt.Errorf("%w: %v", ErrQueue, err)
 	}
 	return nil
@@ -103,7 +113,7 @@ func (q *RedisQueue) Ack(ctx context.Context, requestID uuid.UUID) error {
 // sostenerse y esta función debe revisarse (por ejemplo, requiriendo un
 // mecanismo que identifique el elemento por valor, no por posición).
 func (q *RedisQueue) Requeue(ctx context.Context, requestID uuid.UUID) error {
-	if err := q.client.LMove(ctx, processingKey, pendingKey, "RIGHT", "LEFT").Err(); err != nil {
+	if err := q.client.LMove(ctx, q.processingKey, q.pendingKey, "RIGHT", "LEFT").Err(); err != nil {
 		return fmt.Errorf("%w: %v", ErrQueue, err)
 	}
 	return nil
@@ -123,7 +133,7 @@ func (q *RedisQueue) Requeue(ctx context.Context, requestID uuid.UUID) error {
 func (q *RedisQueue) ReclaimAbandoned(ctx context.Context) (int, error) {
 	count := 0
 	for {
-		err := q.client.LMove(ctx, processingKey, pendingKey, "LEFT", "RIGHT").Err()
+		err := q.client.LMove(ctx, q.processingKey, q.pendingKey, "LEFT", "RIGHT").Err()
 		if errors.Is(err, redis.Nil) {
 			return count, nil
 		}

@@ -9,12 +9,34 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"backend/internal/likes"
+	"backend/internal/movies"
 	"backend/internal/recommendations"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// Sin estas credenciales toda solicitud terminaría en FAILED (401 definitivo
+	// de un proveedor), así que se falla al arrancar con un mensaje claro.
+	tmdbToken := tmdbAccessToken()
+	if tmdbToken == "" {
+		log.Fatal("TMDB_ACCESS_TOKEN es obligatoria para el worker")
+	}
+	groqKey := groqAPIKey()
+	if groqKey == "" {
+		log.Fatal("GROQ_API_KEY es obligatoria para el worker")
+	}
+	// Burst 1: como máximo una llamada a Groq de golpe; el resto se espacia.
+	// Cada valor se lee una sola vez: si es inválido, la advertencia sale una vez.
+	ratePerMinute := groqRatePerMinute()
+	attempts := maxAttempts()
+	model := groqModel()
+	limiter, err := recommendations.NewTokenBucket(ratePerMinute, 1)
+	if err != nil {
+		log.Fatalf("configuración inválida del rate limiter: %v", err)
+	}
 
 	pool, err := pgxpool.New(ctx, postgresDSN())
 	if err != nil {
@@ -36,11 +58,18 @@ func main() {
 		log.Fatalf("no se pudo conectar a Redis: %v", err)
 	}
 
-	repo := recommendations.NewRepository(pool)
-	queue := recommendations.NewRedisQueue(rdb)
-	processor := recommendations.NewProcessor(repo, queue)
+	processor := recommendations.NewProcessor(recommendations.ProcessorDeps{
+		Repo:        recommendations.NewRepository(pool),
+		Queue:       recommendations.NewRedisQueue(rdb),
+		Likes:       likes.NewRepository(pool),
+		Suggester:   recommendations.NewGroqProvider(groqKey, model),
+		Resolver:    recommendations.NewResolver(movies.NewTMDBProvider(tmdbToken)),
+		Limiter:     limiter,
+		MaxAttempts: attempts,
+	})
 
-	log.Println("worker escuchando recommendations:pending")
+	log.Printf("worker escuchando recommendations:pending (modelo=%s, groq=%d/min, intentos=%d)",
+		model, ratePerMinute, attempts)
 	processor.Run(ctx)
 	log.Println("worker detenido")
 }

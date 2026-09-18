@@ -15,6 +15,11 @@ import (
 	"backend/internal/users"
 )
 
+const (
+	testMaxAttempts      = 4
+	testExhaustedMessage = "intentos agotados (mensaje de prueba)"
+)
+
 func newTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
@@ -63,7 +68,7 @@ func newPendingRequest(t *testing.T, pool *pgxpool.Pool, repo *Repository) (requ
 func newProcessingRequest(t *testing.T, pool *pgxpool.Pool, repo *Repository) (requestID, userID uuid.UUID) {
 	t.Helper()
 	requestID, userID = newPendingRequest(t, pool, repo)
-	if _, ok, err := repo.ClaimForProcessing(context.Background(), requestID); err != nil || !ok {
+	if _, ok, err := repo.ClaimForProcessing(context.Background(), requestID, testMaxAttempts, testExhaustedMessage); err != nil || !ok {
 		t.Fatalf("no se pudo dejar la request en PROCESSING: ok=%v err=%v", ok, err)
 	}
 	return requestID, userID
@@ -140,7 +145,7 @@ func TestRepository_ClaimForProcessing_Success(t *testing.T) {
 		t.Fatalf("Create falló: %v", err)
 	}
 
-	claimed, ok, err := repo.ClaimForProcessing(ctx, created.ID)
+	claimed, ok, err := repo.ClaimForProcessing(ctx, created.ID, testMaxAttempts, testExhaustedMessage)
 	if err != nil {
 		t.Fatalf("ClaimForProcessing falló: %v", err)
 	}
@@ -163,7 +168,7 @@ func TestRepository_ClaimForProcessing_FromProcessing_RecoversAndCountsAttempt(t
 	ctx := context.Background()
 	id, _ := newProcessingRequest(t, pool, repo)
 
-	claimed, ok, err := repo.ClaimForProcessing(ctx, id)
+	claimed, ok, err := repo.ClaimForProcessing(ctx, id, testMaxAttempts, testExhaustedMessage)
 	if err != nil || !ok {
 		t.Fatalf("el claim desde PROCESSING debería tener éxito: ok=%v err=%v", ok, err)
 	}
@@ -185,7 +190,7 @@ func TestRepository_ClaimForProcessing_FromRetrying(t *testing.T) {
 		t.Fatalf("MarkRetrying falló: ok=%v err=%v", ok, err)
 	}
 
-	claimed, ok, err := repo.ClaimForProcessing(ctx, id)
+	claimed, ok, err := repo.ClaimForProcessing(ctx, id, testMaxAttempts, testExhaustedMessage)
 	if err != nil || !ok {
 		t.Fatalf("el claim desde RETRYING debería tener éxito: ok=%v err=%v", ok, err)
 	}
@@ -209,7 +214,7 @@ func TestRepository_ClaimForProcessing_TerminalStates_NotClaimable(t *testing.T)
 	}
 
 	for name, id := range map[string]uuid.UUID{"COMPLETED": completedID, "FAILED": failedID} {
-		_, ok, err := repo.ClaimForProcessing(ctx, id)
+		_, ok, err := repo.ClaimForProcessing(ctx, id, testMaxAttempts, testExhaustedMessage)
 		if err != nil {
 			t.Fatalf("%s: no debería haber error: %v", name, err)
 		}
@@ -226,7 +231,7 @@ func TestRepository_ClaimForProcessing_NonExistentID(t *testing.T) {
 	pool := newTestPool(t)
 	repo := NewRepository(pool)
 
-	_, ok, err := repo.ClaimForProcessing(context.Background(), uuid.New())
+	_, ok, err := repo.ClaimForProcessing(context.Background(), uuid.New(), testMaxAttempts, testExhaustedMessage)
 	if err != nil {
 		t.Fatalf("un id inexistente no debería producir error: %v", err)
 	}
@@ -254,7 +259,7 @@ func TestRepository_ClaimForProcessing_ConcurrentClaims_OnTerminal_NoneWins(t *t
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, ok, err := repo.ClaimForProcessing(ctx, id)
+			_, ok, err := repo.ClaimForProcessing(ctx, id, testMaxAttempts, testExhaustedMessage)
 			if err != nil {
 				t.Errorf("claim concurrente falló: %v", err)
 				return
@@ -363,7 +368,7 @@ func TestRepository_Complete_PersistsRecommendationAndCompletesRequest(t *testin
 	if ok, err := repo.MarkRetrying(ctx, id, "fallo temporal"); err != nil || !ok {
 		t.Fatalf("MarkRetrying falló: ok=%v err=%v", ok, err)
 	}
-	if _, ok, err := repo.ClaimForProcessing(ctx, id); err != nil || !ok {
+	if _, ok, err := repo.ClaimForProcessing(ctx, id, testMaxAttempts, testExhaustedMessage); err != nil || !ok {
 		t.Fatalf("ClaimForProcessing falló: ok=%v err=%v", ok, err)
 	}
 
@@ -560,10 +565,19 @@ func TestRepository_FullLifecycle_WithRetryAndCrashRecovery(t *testing.T) {
 		wantStatus   Status
 		wantAttempts int
 	}{
-		{"claim inicial", func() (bool, error) { _, ok, err := repo.ClaimForProcessing(ctx, id); return ok, err }, StatusProcessing, 1},
+		{"claim inicial", func() (bool, error) {
+			_, ok, err := repo.ClaimForProcessing(ctx, id, testMaxAttempts, testExhaustedMessage)
+			return ok, err
+		}, StatusProcessing, 1},
 		{"fallo temporal", func() (bool, error) { return repo.MarkRetrying(ctx, id, "429") }, StatusRetrying, 1},
-		{"segundo intento", func() (bool, error) { _, ok, err := repo.ClaimForProcessing(ctx, id); return ok, err }, StatusProcessing, 2},
-		{"recuperación tras crash", func() (bool, error) { _, ok, err := repo.ClaimForProcessing(ctx, id); return ok, err }, StatusProcessing, 3},
+		{"segundo intento", func() (bool, error) {
+			_, ok, err := repo.ClaimForProcessing(ctx, id, testMaxAttempts, testExhaustedMessage)
+			return ok, err
+		}, StatusProcessing, 2},
+		{"recuperación tras crash", func() (bool, error) {
+			_, ok, err := repo.ClaimForProcessing(ctx, id, testMaxAttempts, testExhaustedMessage)
+			return ok, err
+		}, StatusProcessing, 3},
 		{"complete", func() (bool, error) { return repo.Complete(ctx, id, sampleRecommendation()) }, StatusCompleted, 3},
 	}
 	for _, step := range steps {
@@ -681,4 +695,221 @@ func TestRepository_OnDeleteCascade(t *testing.T) {
 	if count != 0 {
 		t.Fatalf("se esperaba que ON DELETE CASCADE borre la request, quedaron %d", count)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// ClaimForProcessing atómico: attempts 1..max, nunca max+1.
+// ---------------------------------------------------------------------------
+
+// claimWith reclama con un límite explícito y falla el test ante un error.
+func claimWith(t *testing.T, repo *Repository, id uuid.UUID, maxAttempts int) (Request, bool) {
+	t.Helper()
+	req, ok, err := repo.ClaimForProcessing(context.Background(), id, maxAttempts, testExhaustedMessage)
+	if err != nil {
+		t.Fatalf("ClaimForProcessing falló: %v", err)
+	}
+	return req, ok
+}
+
+// attempts pasa por 1, 2, ..., max con cada claim; el siguiente claim cierra la
+// request como FAILED SIN incrementar attempts; después ya es terminal.
+func TestRepository_Claim_AttemptsGoFromOneToMax_ThenFailsWithoutIncrementing(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	id, _ := newPendingRequest(t, pool, repo)
+
+	for want := 1; want <= testMaxAttempts; want++ {
+		req, ok := claimWith(t, repo, id, testMaxAttempts)
+		if !ok || req.Status != StatusProcessing || req.Attempts != want {
+			t.Fatalf("claim #%d: esperado PROCESSING con attempts=%d, fue ok=%v %v/%d", want, want, ok, req.Status, req.Attempts)
+		}
+	}
+
+	// El quinto claim: no hay intentos. Queda FAILED y attempts sigue en max.
+	req, ok := claimWith(t, repo, id, testMaxAttempts)
+	if !ok {
+		t.Fatal("el claim con intentos agotados debe devolver ok=true (terminal persistido)")
+	}
+	if req.Status != StatusFailed || req.Attempts != testMaxAttempts {
+		t.Fatalf("esperado FAILED con attempts=%d, fue %v/%d", testMaxAttempts, req.Status, req.Attempts)
+	}
+	if req.LastError == nil || *req.LastError != testExhaustedMessage {
+		t.Fatalf("last_error debe recibir el mensaje de intentos agotados, fue %v", req.LastError)
+	}
+	got := requireState(t, repo, id, StatusFailed, testMaxAttempts) // lo persistido coincide
+	if got.LastError == nil || *got.LastError != testExhaustedMessage {
+		t.Fatalf("last_error persistido inesperado: %v", got.LastError)
+	}
+
+	// Ya es terminal: ningún claim posterior lo toca ni incrementa nada.
+	for i := 0; i < 3; i++ {
+		if _, ok := claimWith(t, repo, id, testMaxAttempts); ok {
+			t.Fatal("una request FAILED no debe reclamarse")
+		}
+		requireState(t, repo, id, StatusFailed, testMaxAttempts)
+	}
+}
+
+// Borde máximo=1: un único intento posible.
+func TestRepository_Claim_FromPending_MaxOne(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	id, _ := newPendingRequest(t, pool, repo)
+
+	if req, ok := claimWith(t, repo, id, 1); !ok || req.Status != StatusProcessing || req.Attempts != 1 {
+		t.Fatalf("primer claim: esperado PROCESSING/1, fue ok=%v %v/%d", ok, req.Status, req.Attempts)
+	}
+	if req, ok := claimWith(t, repo, id, 1); !ok || req.Status != StatusFailed || req.Attempts != 1 {
+		t.Fatalf("segundo claim: esperado FAILED con attempts=1, fue ok=%v %v/%d", ok, req.Status, req.Attempts)
+	}
+}
+
+// RETRYING con intentos disponibles: claim normal, y last_error del fallo
+// previo NO se toca.
+func TestRepository_Claim_FromRetrying_BelowMax_IncrementsAndKeepsLastError(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	id, _ := newProcessingRequest(t, pool, repo) // attempts=1
+	if ok, err := repo.MarkRetrying(context.Background(), id, "error previo"); err != nil || !ok {
+		t.Fatalf("MarkRetrying falló: ok=%v err=%v", ok, err)
+	}
+
+	req, ok := claimWith(t, repo, id, testMaxAttempts)
+	if !ok || req.Status != StatusProcessing || req.Attempts != 2 {
+		t.Fatalf("esperado PROCESSING/2, fue ok=%v %v/%d", ok, req.Status, req.Attempts)
+	}
+	if req.LastError == nil || *req.LastError != "error previo" {
+		t.Fatalf("un claim normal no debe tocar last_error, fue %v", req.LastError)
+	}
+}
+
+// maxAttempts reducido respecto de una request existente: cualquier estado de
+// origen no terminal con attempts >= max se cierra como FAILED, sin
+// incrementar ni modificar attempts.
+func TestRepository_Claim_ReducedMaxAttempts_ClosesExistingRequests(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+
+	prepare := map[string]func(t *testing.T) uuid.UUID{
+		"PROCESSING con 3 intentos": func(t *testing.T) uuid.UUID {
+			id, _ := newPendingRequest(t, pool, repo)
+			for i := 0; i < 3; i++ {
+				claimWith(t, repo, id, testMaxAttempts)
+			}
+			return id
+		},
+		"RETRYING con 3 intentos": func(t *testing.T) uuid.UUID {
+			id, _ := newPendingRequest(t, pool, repo)
+			for i := 0; i < 3; i++ {
+				claimWith(t, repo, id, testMaxAttempts)
+			}
+			if ok, err := repo.MarkRetrying(ctx, id, "previo"); err != nil || !ok {
+				t.Fatalf("MarkRetrying falló: ok=%v err=%v", ok, err)
+			}
+			return id
+		},
+	}
+	for name, setup := range prepare {
+		t.Run(name, func(t *testing.T) {
+			id := setup(t)
+
+			// Ahora el máximo configurado es 2 (< 3 intentos ya hechos).
+			req, ok := claimWith(t, repo, id, 2)
+			if !ok || req.Status != StatusFailed || req.Attempts != 3 {
+				t.Fatalf("esperado FAILED con attempts=3 intacto, fue ok=%v %v/%d", ok, req.Status, req.Attempts)
+			}
+			got := requireState(t, repo, id, StatusFailed, 3)
+			if got.LastError == nil || *got.LastError != testExhaustedMessage {
+				t.Fatalf("last_error inesperado: %v", got.LastError)
+			}
+		})
+	}
+}
+
+// Los guards terminales no cambian: COMPLETED y FAILED nunca se reclaman ni se
+// modifican, ni siquiera cuando los intentos están agotados.
+func TestRepository_Claim_TerminalStates_NeverTouched_EvenWhenExhausted(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	ctx := context.Background()
+
+	completedID, _ := newPendingRequest(t, pool, repo)
+	for i := 0; i < testMaxAttempts; i++ {
+		claimWith(t, repo, completedID, testMaxAttempts)
+	}
+	if ok, err := repo.Complete(ctx, completedID, sampleRecommendation()); err != nil || !ok {
+		t.Fatalf("Complete falló: ok=%v err=%v", ok, err)
+	}
+
+	failedID, _ := newProcessingRequest(t, pool, repo)
+	if ok, err := repo.MarkProcessingFailed(ctx, failedID, "motivo propio"); err != nil || !ok {
+		t.Fatalf("MarkProcessingFailed falló: ok=%v err=%v", ok, err)
+	}
+
+	for _, max := range []int{1, testMaxAttempts, 100} {
+		if _, ok := claimWith(t, repo, completedID, max); ok {
+			t.Fatalf("una request COMPLETED no debe reclamarse (max=%d)", max)
+		}
+		if _, ok := claimWith(t, repo, failedID, max); ok {
+			t.Fatalf("una request FAILED no debe reclamarse (max=%d)", max)
+		}
+	}
+	done := requireState(t, repo, completedID, StatusCompleted, testMaxAttempts)
+	if done.LastError != nil {
+		t.Fatalf("COMPLETED no debe cambiar su last_error, fue %q", *done.LastError)
+	}
+	failed := requireState(t, repo, failedID, StatusFailed, 1)
+	if failed.LastError == nil || *failed.LastError != "motivo propio" {
+		t.Fatalf("el last_error de un FAILED previo no debe pisarse, fue %v", failed.LastError)
+	}
+}
+
+func TestRepository_Claim_InvalidMaxAttempts_ErrorsWithoutChangingState(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	id, _ := newPendingRequest(t, pool, repo)
+
+	for _, max := range []int{0, -1} {
+		if _, ok, err := repo.ClaimForProcessing(context.Background(), id, max, testExhaustedMessage); err == nil || ok {
+			t.Fatalf("max=%d: se esperaba error y ok=false, fue ok=%v err=%v", max, ok, err)
+		}
+	}
+	requireState(t, repo, id, StatusPending, 0)
+}
+
+// La decisión es una única sentencia atómica: aun con claims concurrentes
+// (que el diseño de un solo worker no produce) attempts jamás supera el máximo.
+func TestRepository_Claim_Concurrent_AttemptsNeverExceedMax(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	id, _ := newPendingRequest(t, pool, repo)
+
+	const claims = 12
+	var wg sync.WaitGroup
+	var processing, failedReturns, notClaimed atomic.Int32
+	for i := 0; i < claims; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, ok, err := repo.ClaimForProcessing(context.Background(), id, testMaxAttempts, testExhaustedMessage)
+			switch {
+			case err != nil:
+				t.Errorf("claim concurrente falló: %v", err)
+			case !ok:
+				notClaimed.Add(1)
+			case req.Status == StatusProcessing:
+				processing.Add(1)
+			case req.Status == StatusFailed:
+				failedReturns.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if processing.Load() != testMaxAttempts || failedReturns.Load() != 1 || notClaimed.Load() != claims-testMaxAttempts-1 {
+		t.Fatalf("esperados %d claims PROCESSING, 1 FAILED y %d no reclamados; fueron %d / %d / %d",
+			testMaxAttempts, claims-testMaxAttempts-1, processing.Load(), failedReturns.Load(), notClaimed.Load())
+	}
+	requireState(t, repo, id, StatusFailed, testMaxAttempts)
 }

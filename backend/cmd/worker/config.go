@@ -1,9 +1,13 @@
 package main
 
 import (
+	"log"
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
+
+	"backend/internal/recommendations"
 )
 
 func getEnv(key, fallback string) string {
@@ -37,4 +41,54 @@ func redisDB() int {
 		return 0
 	}
 	return db
+}
+
+const (
+	defaultGroqModel         = "openai/gpt-oss-20b"
+	defaultGroqRatePerMinute = 10
+)
+
+// Los secretos se leen con TrimSpace: un salto de línea o espacio de más al
+// copiar la variable rompería el header Authorization (y se reintentaría como
+// si fuera un error de red).
+
+func tmdbAccessToken() string {
+	return strings.TrimSpace(os.Getenv("TMDB_ACCESS_TOKEN"))
+}
+
+func groqAPIKey() string {
+	return strings.TrimSpace(os.Getenv("GROQ_API_KEY"))
+}
+
+func groqModel() string {
+	return strings.TrimSpace(getEnv("GROQ_MODEL", defaultGroqModel))
+}
+
+// groqRatePerMinute es el límite NUESTRO de llamadas a Groq por minuto (token
+// bucket local), no el límite real de la cuenta. Un valor inválido o no
+// positivo cae al default conservador.
+func groqRatePerMinute() int {
+	return positiveIntEnv("GROQ_RATE_PER_MINUTE", defaultGroqRatePerMinute)
+}
+
+func maxAttempts() int {
+	return positiveIntEnv("RECOMMENDATION_MAX_ATTEMPTS", recommendations.DefaultMaxAttempts)
+}
+
+// positiveIntEnv lee un entero positivo. Si la variable no está definida usa el
+// default en silencio; si está definida pero no es un entero positivo, usa el
+// default y ADVIERTE en el log (un typo en, por ejemplo, GROQ_RATE_PER_MINUTE
+// no debe pasar inadvertido). La advertencia nombra la variable y el default
+// pero nunca imprime el valor recibido, por si alguien pegó ahí un secreto.
+func positiveIntEnv(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		log.Printf("advertencia: %s no es un entero positivo; se usa el valor por defecto %d", key, fallback)
+		return fallback
+	}
+	return n
 }

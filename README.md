@@ -32,17 +32,18 @@ Implementado y verificado hasta el momento:
   siempre del token. Se persiste únicamente un snapshot mínimo de la
   película (`title`, `poster_path`), sin acoplar `likes` al módulo
   `movies` ni volver a consultar TMDB al dar like.
-- Núcleo asíncrono de recomendaciones (sin Groq todavía): un worker Go
-  separado (`cmd/worker`, mismo binario base que la API vía Docker
-  multi-stage) consume solicitudes desde Redis y las lleva de `PENDING`
-  a `PROCESSING` en PostgreSQL. `POST /api/v1/recommendations` y
-  `GET /api/v1/recommendations/{request_id}` ya están protegidos con
-  JWT y aislados por usuario. Ver la sección **Recomendaciones** más
-  abajo para el detalle del diseño de la cola.
+- Recomendaciones asíncronas: un worker Go separado (`cmd/worker`, mismo
+  binario base que la API vía Docker multi-stage) consume solicitudes
+  desde Redis, pide una película a Groq según los likes del usuario, la
+  identifica en TMDB y guarda la recomendación en PostgreSQL, con
+  reintentos, rate limiting y recuperación ante caídas.
+  `POST /api/v1/recommendations` y
+  `GET /api/v1/recommendations/{request_id}` están protegidos con JWT y
+  aislados por usuario. Ver la sección **Recomendaciones** más abajo.
 
-El resto del flujo (Groq, generación real de la recomendación, listado
-de recomendaciones completadas, frontend Flutter) todavía no está
-implementado.
+Todavía no está implementado: que el `GET` de una solicitud devuelva la
+recomendación generada, el listado de recomendaciones y el frontend
+Flutter.
 
 ## Requisitos
 
@@ -59,6 +60,24 @@ token desde el backend y nunca se expone al frontend:
 ```bash
 cp .env.example .env
 ```
+
+El worker necesita además `GROQ_API_KEY` y `TMDB_ACCESS_TOKEN`: si alguna
+falta, **falla al arrancar** con un mensaje claro (sin ellas, toda
+solicitud terminaría en `FAILED`). Se leen sin espacios ni saltos de
+línea sobrantes. Variables de las recomendaciones (defaults entre
+paréntesis):
+
+- `GROQ_API_KEY`: API key de Groq. Nunca se expone al frontend.
+- `GROQ_MODEL` (`openai/gpt-oss-20b`): modelo usado con salida
+  estructurada (`json_schema` estricto).
+- `GROQ_RATE_PER_MINUTE` (`10`): límite **propio** del worker (token
+  bucket local, ráfaga 1), no el límite real de la cuenta de Groq.
+- `RECOMMENDATION_MAX_ATTEMPTS` (`4`): intentos de procesamiento por
+  solicitud.
+
+Un valor inválido o no positivo en las dos últimas cae al default y el
+worker lo **advierte en el log** (nombra la variable y el default, nunca
+el valor recibido).
 
 ## Levantar los servicios
 
@@ -175,14 +194,11 @@ Respuestas de error:
 - `400 Bad Request` si `tmdb_movie_id` no es un entero positivo, o si
   (en `PUT`) `title` falta o queda vacío tras quitar espacios.
 
-## Recomendaciones (checkpoint sin Groq)
+## Recomendaciones
 
-Este checkpoint prueba la tubería completa `API → PostgreSQL → Redis →
-worker → PostgreSQL` sin todavía generar una recomendación real: el
-worker lleva la solicitud de `PENDING` a `PROCESSING` y ahí se detiene.
-La generación real vía Groq, con las transiciones restantes del estado
-(`PROCESSING → COMPLETED/FAILED/RETRYING`), se implementa en el próximo
-bloque.
+`API → PostgreSQL → Redis → worker → Groq → TMDB → PostgreSQL`. El
+`POST` solo registra la solicitud y responde enseguida; el trabajo lo
+hace el worker y el cliente consulta el estado con el `GET` (polling).
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/recommendations \
@@ -216,6 +232,60 @@ usuario (mismo criterio que en likes: no se distingue, para no filtrar
 existencia de recursos ajenos). `400 Bad Request` si `request_id` no es
 un UUID válido.
 
+### Procesamiento de una solicitud
+
+El worker es único y secuencial. Por cada mensaje:
+
+1. Reserva el mensaje en Redis (`pending → processing`).
+2. Pasa la solicitud a `PROCESSING` en PostgreSQL y suma `attempts`; si
+   ya no le quedan intentos, la cierra como `FAILED` en esa misma
+   operación atómica, sin llamar a ningún proveedor.
+3. Carga los likes del usuario. Sin likes → `FAILED`, sin llamar a Groq
+   ni a TMDB.
+4. Espera turno del rate limiter y pide a Groq una película (título, año
+   y motivo). Groq **nunca** decide el `tmdb_movie_id`.
+5. Identifica la película en TMDB por título y año. Se rechaza si es
+   ambigua (más de un candidato igualmente plausible) o si su
+   `tmdb_movie_id` ya está en los likes del usuario.
+6. Guarda la recomendación y `COMPLETED` en una sola transacción y
+   **recién entonces** hace `Ack` en Redis.
+
+`attempts` cuenta los intentos de procesamiento **iniciados** y nunca
+supera el máximo: la decisión la toma `ClaimForProcessing` en una sola
+sentencia SQL atómica. Con el máximo en 4, los intentos 1 a 4 se
+ejecutan y un fallo retryable en el cuarto deja la solicitud en
+`FAILED`, sin quinta llamada a Groq. Un intento interrumpido (crash o
+`SIGTERM`) cuenta como intento.
+
+| Situación | Resultado |
+|---|---|
+| Sugerencia inutilizable (no resuelta, ambigua, ya likeada, salida inválida de Groq) | reintento con una **nueva** sugerencia |
+| Fallo temporal (Groq 429/498/5xx/red, TMDB temporal) | reintento |
+| Fallo definitivo (Groq 4xx, TMDB 4xx de credenciales o parámetros) o error desconocido | `FAILED` |
+| Sin likes | `FAILED` |
+| Intentos agotados | `FAILED` |
+| Recuperación de una solicitud con los intentos agotados | `FAILED` en el claim (sin incrementar `attempts`), `Ack`, sin proveedores |
+| Cancelación (`SIGTERM`) durante el trabajo o una espera | sin cambiar el estado, sin `Ack` |
+
+Los reintentos ocurren **en memoria**, con el mensaje siempre reservado
+en `processing` (no se reinserta en `pending`). Entre intentos la
+solicitud pasa a `RETRYING` y el worker espera
+`max(backoff, Retry-After)`, donde el backoff es exponencial
+(`2 s · 2^(intento-1)`, con tope de 60 s) y siempre cancelable.
+
+El `Retry-After` de Groq **se respeta tal cual**, sin recortarlo al tope
+del backoff: un valor grande no marca la solicitud como `FAILED`, la
+deja en `RETRYING` durante la espera. Mientras el worker espera no
+atiende otras solicitudes (*head-of-line blocking*): es una decisión
+aceptada bajo el supuesto de un único worker, y una espera larga (por
+ejemplo por un límite de uso de Groq) puede dejar la cola detenida. El
+`Retry-After` vive solo en memoria: si el proceso se reinicia durante la
+espera, el siguiente intento no la respeta y puede recibir otro 429
+(consumiendo un intento).
+
+`last_error` guarda solo mensajes genéricos y fijos; el detalle técnico
+de proveedores va únicamente a los logs.
+
 ### Diseño de la cola en Redis
 
 Dos listas, no una: `recommendations:pending` y
@@ -225,15 +295,24 @@ Dos listas, no una: `recommendations:pending` y
   <timeout>` (comando vigente de Redis; reemplaza al `BRPOPLPUSH`
   deprecado desde 6.2). El mensaje sale de `pending` y entra a
   `processing` de forma atómica — nunca desaparece "en el aire".
-- Tras un resultado definitivo (la transición en PostgreSQL tuvo éxito,
-  o la solicitud ya estaba en un estado terminal), el worker hace `Ack` (`LREM`)
-  y lo saca de `processing`.
-- Si `PostgreSQL` falla con un error real de infraestructura durante la
-  transición, el worker **no** ackea: devuelve el mensaje de
-  `processing` a `pending` con `Requeue` (`LMOVE`) y espera un breve
-  backoff antes de continuar, para no generar un hot loop si la base
-  sigue caída. Este caso no incrementa `attempts`, porque no hubo un
-  intento real de procesamiento.
+- El mensaje permanece en `processing` mientras el trabajo está en curso
+  (incluidos los reintentos en memoria). El worker hace `Ack` (`LREM`)
+  **solo** después de haber persistido un estado terminal (`COMPLETED` o
+  `FAILED`), o cuando la solicitud ya era terminal o no existe.
+- Si `PostgreSQL` falla con un error real de infraestructura, el worker
+  **no** ackea: devuelve el mensaje de `processing` a `pending` con
+  `Requeue` (`LMOVE`) y espera un breve backoff antes de continuar, para
+  no generar un hot loop si la base sigue caída. Si el fallo ocurre
+  después de haber iniciado un intento, al reclamarse de nuevo
+  `attempts` vuelve a sumar y la llamada a Groq puede repetirse. Si el
+  propio `Requeue` también falla, el mensaje puede permanecer reservado
+  en `processing` hasta el `ReclaimAbandoned` del próximo arranque.
+- Si Redis falla al reservar un mensaje (`Claim`), el worker espera 2 s
+  (cancelables) antes de volver a intentar, para no girar en un bucle
+  continuo mientras Redis está caído.
+- Si el proceso recibe `SIGTERM` durante el trabajo o una espera, no
+  ackea ni marca `FAILED`: el mensaje sigue en `processing` y la
+  solicitud queda en `PROCESSING` o `RETRYING`.
 - Al arrancar, el worker recupera con `ReclaimAbandoned` todo lo que
   haya quedado en `processing` (restos de una corrida anterior que
   murió a mitad de camino) y lo devuelve a `pending`.
@@ -285,11 +364,22 @@ absoluta:
   inocuos porque esos estados no se reclaman.
 - **No ofrecemos durabilidad absoluta de la cola**: Redis no es fuente de
   verdad y su persistencia depende de su configuración.
+- **Un crash puede repetir una llamada externa** (a Groq o TMDB): el
+  intento interrumpido se retoma desde cero. El resultado se persiste una
+  sola vez gracias a los guards de estado y a `UNIQUE(request_id)`.
+- Si el proceso muere o recibe `SIGTERM` durante el **último** intento,
+  ese intento cuenta: al recuperar la solicitud el claim la cierra como
+  `FAILED` sin incrementar `attempts` (queda en el máximo, nunca en
+  `max+1`) y sin llamar a proveedores. El resultado de un intento
+  interrumpido (incluso uno ya generado) se descarta.
 - **No afirmamos una garantía *at-least-once* incondicional de punta a
   punta.** Hay ventanas de fallo conocidas y deliberadamente aceptadas:
   - si el `Ack` posterior al resultado falla (por ejemplo, un error
     transitorio de Redis), el mensaje puede quedar en `processing` sin
     reintentarse hasta el próximo reinicio del worker;
+  - si tras un error de infraestructura el `Requeue` también falla, ocurre
+    lo mismo: el mensaje queda reservado en `processing` (no se pierde) y
+    la solicitud en `PROCESSING` o `RETRYING` hasta el próximo arranque;
   - si el `Enqueue` inicial falla **y** el intento posterior de marcar
     la solicitud como `FAILED` también falla, puede quedar una
     solicitud `PENDING` en PostgreSQL que nunca llegó a entrar a Redis

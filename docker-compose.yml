@@ -82,6 +82,11 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_DB: ${REDIS_DB:-0}
+      TMDB_ACCESS_TOKEN: ${TMDB_ACCESS_TOKEN}
+      GROQ_API_KEY: ${GROQ_API_KEY}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
+      GROQ_RATE_PER_MINUTE: ${GROQ_RATE_PER_MINUTE:-10}
+      RECOMMENDATION_MAX_ATTEMPTS: ${RECOMMENDATION_MAX_ATTEMPTS:-4}
     depends_on:
       migrate:
         condition: service_completed_successfully

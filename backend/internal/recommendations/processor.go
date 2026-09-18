@@ -2,10 +2,14 @@ package recommendations
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
 	"github.com/google/uuid"
+
+	"backend/internal/likes"
+	"backend/internal/movies"
 )
 
 // claimTimeout es cuánto bloquea cada ciclo esperando un trabajo antes de
@@ -16,12 +20,35 @@ import (
 const claimTimeout = 5 * time.Second
 
 // infraErrorBackoff evita un hot loop si PostgreSQL está caído: cada vez
-// que ClaimForProcessing falla por un error real de infraestructura (no
-// un simple "ya estaba tomado"), se espera este tiempo antes de continuar.
+// que una operación de PostgreSQL falla por un error real de infraestructura
+// (no un simple "ya estaba tomado"), se espera este tiempo antes de continuar.
 const infraErrorBackoff = 2 * time.Second
 
+const (
+	// DefaultMaxAttempts es el máximo de intentos de procesamiento por request.
+	DefaultMaxAttempts = 4
+
+	// retryBackoffBase es la espera tras el primer intento fallido; se duplica
+	// con cada intento posterior (2 s, 4 s, 8 s...) hasta retryBackoffMax.
+	retryBackoffBase = 2 * time.Second
+	retryBackoffMax  = 60 * time.Second
+)
+
+// Mensajes que se persisten en last_error y expone el GET. Son fijos y
+// genéricos a propósito: el detalle técnico (errores de proveedores, cuerpos,
+// causas de red) solo va a los logs, nunca a PostgreSQL.
+const (
+	msgNoLikes   = "Agrega al menos una película a tus favoritos para generar una recomendación."
+	msgRetrying  = "No se pudo generar la recomendación en este intento; se reintentará."
+	msgExhausted = "No se pudo generar la recomendación tras varios intentos."
+	msgPermanent = "No se pudo generar la recomendación por un error del servicio."
+)
+
 type processorRepository interface {
-	ClaimForProcessing(ctx context.Context, id uuid.UUID) (Request, bool, error)
+	ClaimForProcessing(ctx context.Context, id uuid.UUID, maxAttempts int, exhaustedMessage string) (Request, bool, error)
+	MarkRetrying(ctx context.Context, id uuid.UUID, lastError string) (bool, error)
+	MarkProcessingFailed(ctx context.Context, id uuid.UUID, lastError string) (bool, error)
+	Complete(ctx context.Context, id uuid.UUID, rec Recommendation) (bool, error)
 }
 
 type processorQueue interface {
@@ -31,13 +58,71 @@ type processorQueue interface {
 	ReclaimAbandoned(ctx context.Context) (int, error)
 }
 
-type Processor struct {
-	repo  processorRepository
-	queue processorQueue
+type likesReader interface {
+	ListByUser(ctx context.Context, userID uuid.UUID) ([]likes.Like, error)
 }
 
-func NewProcessor(repo processorRepository, queue processorQueue) *Processor {
-	return &Processor{repo: repo, queue: queue}
+type suggester interface {
+	Suggest(ctx context.Context, liked []likes.Like) (Suggestion, error)
+}
+
+type suggestionResolver interface {
+	Resolve(ctx context.Context, suggestion Suggestion, liked []likes.Like) (Recommendation, error)
+}
+
+// rateLimiter limita únicamente las llamadas a Groq (no las de TMDB).
+type rateLimiter interface {
+	Wait(ctx context.Context) error
+}
+
+// ProcessorDeps agrupa las dependencias del Processor.
+type ProcessorDeps struct {
+	Repo      processorRepository
+	Queue     processorQueue
+	Likes     likesReader
+	Suggester suggester
+	Resolver  suggestionResolver
+	Limiter   rateLimiter
+	// MaxAttempts es el máximo de intentos de procesamiento por request. Un
+	// valor <= 0 usa DefaultMaxAttempts.
+	MaxAttempts int
+}
+
+// Processor procesa de a una las solicitudes de recomendación (invariante de
+// un único worker secuencial): reserva el mensaje en Redis, genera la
+// recomendación con Groq + TMDB y persiste un estado terminal en PostgreSQL.
+// Los reintentos ocurren en memoria, con el mensaje reservado en `processing`
+// de Redis todo el tiempo; el head-of-line blocking que eso implica es una
+// decisión aceptada para este alcance.
+type Processor struct {
+	repo        processorRepository
+	queue       processorQueue
+	likes       likesReader
+	suggester   suggester
+	resolver    suggestionResolver
+	limiter     rateLimiter
+	maxAttempts int
+
+	// sleep espera d o hasta que ctx termine. Es un campo solo para que los
+	// tests no esperen tiempo real; en producción es sleepContext.
+	sleep func(ctx context.Context, d time.Duration) error
+}
+
+func NewProcessor(deps ProcessorDeps) *Processor {
+	maxAttempts := deps.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = DefaultMaxAttempts
+	}
+	return &Processor{
+		repo:        deps.Repo,
+		queue:       deps.Queue,
+		likes:       deps.Likes,
+		suggester:   deps.Suggester,
+		resolver:    deps.Resolver,
+		limiter:     deps.Limiter,
+		maxAttempts: maxAttempts,
+		sleep:       sleepContext,
+	}
 }
 
 // Run recupera primero cualquier trabajo abandonado por una corrida
@@ -58,52 +143,257 @@ func (p *Processor) Run(ctx context.Context) {
 		default:
 		}
 
-		if err := p.processOne(ctx); err != nil {
+		// Un error causado por el propio shutdown no es una falla a reportar.
+		if err := p.processOne(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("error procesando un trabajo: %v", err)
 		}
 	}
 }
 
-// processOne ejecuta un ciclo: reclamar un request_id de la cola,
-// intentar la transición a PROCESSING en PostgreSQL, y resolver
-// el estado del mensaje en Redis según el resultado.
+// processOne reserva un mensaje de Redis, lo procesa hasta un estado
+// terminal (con reintentos en memoria si hace falta) y recién entonces lo
+// ackea. Si process devuelve ack=false el mensaje NO se ackea: queda en
+// `processing` (o vuelve a `pending`) para ser recuperado.
 func (p *Processor) processOne(ctx context.Context) error {
 	requestID, ok, err := p.queue.Claim(ctx, claimTimeout)
 	if err != nil {
+		// Redis caído (o un mensaje inválido descartado): Run reintenta de
+		// inmediato, así que sin esta espera un Claim que falla al instante
+		// giraría en un busy loop con spam de logs. Espera cancelable.
+		_ = p.sleep(ctx, infraErrorBackoff)
 		return err
 	}
 	if !ok {
 		return nil // timeout normal del BLMOVE, no había trabajo
 	}
 
-	_, claimed, err := p.repo.ClaimForProcessing(ctx, requestID)
+	ack, err := p.process(ctx, requestID)
 	if err != nil {
-		// Error real de infraestructura (ej. PostgreSQL caído): el mensaje
-		// ya fue movido a processing por BLMOVE y no se puede perder. Se
-		// devuelve a pending para reintentar sin esperar un reinicio del
-		// worker, y no se incrementa attempts porque no hubo un intento
-		// real de procesamiento (ClaimForProcessing nunca llegó a
-		// completar el UPDATE).
-		if requeueErr := p.queue.Requeue(ctx, requestID); requeueErr != nil {
-			log.Printf("error reencolando %s tras fallo de infraestructura: %v", requestID, requeueErr)
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(infraErrorBackoff):
-		}
 		return err
 	}
-
-	// claimed=false: la request no existe o ya está en un estado terminal
-	// (COMPLETED/FAILED): duplicado en la cola o ya procesada. No es un
-	// error: se ackea igual, porque no hay nada más que hacer con este
-	// mensaje.
-	if !claimed {
-		log.Printf("request %s ya estaba en un estado terminal o no existe, se descarta el mensaje", requestID)
-	}
-
-	if err := p.queue.Ack(ctx, requestID); err != nil {
-		return err
+	if ack {
+		return p.queue.Ack(ctx, requestID)
 	}
 	return nil
+}
+
+// process ejecuta el ciclo de vida completo de una request. Devuelve
+// ack=true solo si la request llegó a un estado terminal persistido, o si ya
+// no hay nada que hacer con ella (terminal, obsoleta o inexistente). En
+// cualquier otro caso (shutdown, fallo de infraestructura) devuelve
+// ack=false y el mensaje no se confirma.
+//
+// attempts en PostgreSQL cuenta los intentos de procesamiento INICIADOS (cada
+// vuelta del loop que reclama la request) y nunca supera maxAttempts: el propio
+// ClaimForProcessing decide, de forma atómica, si queda un intento o si hay que
+// cerrar la request como FAILED. Con maxAttempts=4 los intentos 1, 2, 3 y 4 se
+// ejecutan; un fallo retryable en el cuarto pasa a FAILED sin quinta vuelta.
+// Un intento interrumpido (crash, shutdown) cuenta como intento.
+func (p *Processor) process(ctx context.Context, id uuid.UUID) (ack bool, err error) {
+	for {
+		req, claimed, err := p.repo.ClaimForProcessing(ctx, id, p.maxAttempts, msgExhausted)
+		if err != nil {
+			return p.infraFailure(ctx, id, err)
+		}
+		if !claimed {
+			// La request no existe o ya es terminal (duplicado en la cola, o ya
+			// procesada). No hay nada que hacer: se ackea, sin llamar a proveedores.
+			log.Printf("request %s ya estaba en un estado terminal o no existe, se descarta el mensaje", id)
+			return true, nil
+		}
+		if req.Status == StatusFailed {
+			// Recuperación con los intentos agotados (el último intento se
+			// interrumpió, o maxAttempts se redujo): el propio claim dejó la
+			// request en FAILED sin incrementar attempts. El terminal ya está
+			// persistido: se ackea, sin llamar a ningún proveedor.
+			log.Printf("request %s recuperada con los intentos agotados (attempts=%d, max=%d): FAILED", id, req.Attempts, p.maxAttempts)
+			return true, nil
+		}
+
+		liked, err := p.likes.ListByUser(ctx, req.UserID)
+		if err != nil {
+			return p.infraFailure(ctx, id, err)
+		}
+		if len(liked) == 0 {
+			return p.fail(ctx, req, msgNoLikes)
+		}
+
+		rec, failure := p.generate(ctx, liked)
+		if failure == nil {
+			return p.complete(ctx, req, rec)
+		}
+		// Shutdown: el ctx terminó durante el trabajo. No es un fallo de la
+		// request: sin Ack, sin FAILED. Queda en PROCESSING y el reclaim del
+		// arranque la retoma.
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		failure.log(id, req.Attempts)
+
+		switch {
+		case failure.noLikes:
+			return p.fail(ctx, req, msgNoLikes)
+		case !failure.retryable:
+			return p.fail(ctx, req, msgPermanent)
+		case req.Attempts >= p.maxAttempts:
+			return p.fail(ctx, req, msgExhausted)
+		}
+
+		// Reintento en memoria: PROCESSING -> RETRYING, espera y otra vuelta
+		// (que hará RETRYING -> PROCESSING con attempts+1). El mensaje sigue
+		// reservado en `processing`; no se reinserta en `pending`.
+		marked, err := p.repo.MarkRetrying(ctx, id, msgRetrying)
+		if err != nil {
+			return p.infraFailure(ctx, id, err)
+		}
+		if !marked {
+			log.Printf("request %s ya no estaba en PROCESSING al pasar a RETRYING, se descarta el mensaje", id)
+			return true, nil
+		}
+		// El Retry-After de Groq se respeta tal cual, sin recortarlo: la espera es
+		// max(backoff exponencial, Retry-After). Puede ser larga y, con un único
+		// worker, bloquea el resto de la cola (head-of-line blocking aceptado). La
+		// espera es cancelable; si el proceso se reinicia el Retry-After se
+		// pierde (vive solo en memoria) y el próximo intento no espera.
+		wait := max(retryBackoff(req.Attempts), failure.retryAfter)
+		// Solo categoría genérica y duraciones: nunca bodies, prompts, claves ni
+		// el detalle del proveedor (ese, ya sin la API key, lo registra
+		// failure.log). Hace visible una espera larga por Retry-After.
+		log.Printf("request %s: intento %d de %d falló (%s); se reintenta en %v (backoff %v, Retry-After %v)",
+			id, req.Attempts, p.maxAttempts, failure.category, wait, retryBackoff(req.Attempts), failure.retryAfter)
+		if err := p.sleep(ctx, wait); err != nil {
+			// Shutdown durante la espera: la request queda en RETRYING, que
+			// ClaimForProcessing también acepta.
+			return false, err
+		}
+	}
+}
+
+// generate ejecuta los pasos externos de un intento: espera turno del rate
+// limiter, pide una Suggestion a Groq y la resuelve contra TMDB. El limiter
+// va ANTES de Groq y no se aplica a TMDB.
+func (p *Processor) generate(ctx context.Context, liked []likes.Like) (Recommendation, *attemptFailure) {
+	if err := p.limiter.Wait(ctx); err != nil {
+		return Recommendation{}, classifyAttemptError(err)
+	}
+	suggestion, err := p.suggester.Suggest(ctx, liked)
+	if err != nil {
+		return Recommendation{}, classifyAttemptError(err)
+	}
+	rec, err := p.resolver.Resolve(ctx, suggestion, liked)
+	if err != nil {
+		return Recommendation{}, classifyAttemptError(err)
+	}
+	return rec, nil
+}
+
+// complete persiste la recomendación y COMPLETED de forma atómica.
+func (p *Processor) complete(ctx context.Context, req Request, rec Recommendation) (bool, error) {
+	done, err := p.repo.Complete(ctx, req.ID, rec)
+	if err != nil {
+		return p.infraFailure(ctx, req.ID, err)
+	}
+	if !done {
+		// La request ya no estaba en PROCESSING (fue eliminada o ya es
+		// terminal): no hay estado que escribir ni nada más que reintentar.
+		log.Printf("request %s ya no estaba en PROCESSING al completarse, se descarta el resultado", req.ID)
+	}
+	return true, nil
+}
+
+// fail persiste FAILED con un mensaje genérico. Solo se ackea si el estado
+// terminal quedó persistido (o si ya no hay nada que persistir).
+func (p *Processor) fail(ctx context.Context, req Request, message string) (bool, error) {
+	failed, err := p.repo.MarkProcessingFailed(ctx, req.ID, message)
+	if err != nil {
+		return p.infraFailure(ctx, req.ID, err)
+	}
+	if !failed {
+		log.Printf("request %s ya no estaba en PROCESSING al marcarse FAILED, se descarta el mensaje", req.ID)
+	}
+	return true, nil
+}
+
+// infraFailure resuelve un error de infraestructura de PostgreSQL. Si es por
+// el shutdown, se sale sin tocar nada. Si no, el mensaje ya estaba reservado
+// en `processing` y no se puede perder: se devuelve a `pending` con Requeue
+// (sin Ack) y se espera un breve backoff para no generar un hot loop si la
+// base sigue caída.
+//
+// Costo asumido: al volver a reclamarse, ClaimForProcessing incrementa
+// attempts otra vez, y si el fallo ocurrió tras una respuesta de Groq esa
+// llamada se repite.
+func (p *Processor) infraFailure(ctx context.Context, id uuid.UUID, cause error) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if requeueErr := p.queue.Requeue(ctx, id); requeueErr != nil {
+		log.Printf("error reencolando %s tras fallo de infraestructura: %v", id, requeueErr)
+	}
+	_ = p.sleep(ctx, infraErrorBackoff) // cancelable; el error del ctx lo maneja Run
+	return false, cause
+}
+
+// retryBackoff es la espera exponencial tras el intento número `attempt`
+// (1-based): 2 s, 4 s, 8 s..., acotada a retryBackoffMax.
+func retryBackoff(attempt int) time.Duration {
+	d := retryBackoffBase
+	for i := 1; i < attempt && d < retryBackoffMax; i++ {
+		d *= 2
+	}
+	return min(d, retryBackoffMax)
+}
+
+// attemptFailure describe por qué falló un intento y cómo reaccionar.
+type attemptFailure struct {
+	retryable  bool
+	noLikes    bool
+	retryAfter time.Duration
+	// category es una descripción genérica y segura del fallo, apta para logs.
+	category string
+	cause    error
+}
+
+// classifyAttemptError traduce un error de Groq, del resolver o del limiter
+// a la reacción del Processor:
+//
+//	A) La Suggestion no sirve (salida inválida, no resuelta, ya likeada):
+//	   retryable, el próximo intento pide una NUEVA Suggestion.
+//	B) Fallo temporal externo (Groq 429/498/5xx/red, TMDB temporal): retryable.
+//	C) Fallo definitivo (Groq 4xx, TMDB permanente) o desconocido: FAILED.
+//
+// Un error que no se reconoce se trata como definitivo: reintentar a ciegas
+// gastaría llamadas a proveedores por algo que no sabemos si se arregla.
+func classifyAttemptError(err error) *attemptFailure {
+	var providerErr *ProviderError
+	switch {
+	case errors.Is(err, ErrNoLikes):
+		return &attemptFailure{noLikes: true, category: "sin likes utilizables", cause: err}
+	case errors.As(err, &providerErr):
+		category := "error definitivo del proveedor de IA"
+		if providerErr.Retryable {
+			category = "error temporal del proveedor de IA"
+		}
+		return &attemptFailure{retryable: providerErr.Retryable, retryAfter: providerErr.RetryAfter, category: category, cause: err}
+	case errors.Is(err, ErrMovieNotResolved), errors.Is(err, ErrAlreadyLiked):
+		return &attemptFailure{retryable: true, category: "sugerencia inutilizable", cause: err}
+	case errors.Is(err, movies.ErrUpstreamPermanent):
+		return &attemptFailure{category: "error definitivo de TMDB", cause: err}
+	case errors.Is(err, movies.ErrUpstream):
+		return &attemptFailure{retryable: true, category: "error temporal de TMDB", cause: err}
+	default:
+		return &attemptFailure{category: "error no clasificado", cause: err}
+	}
+}
+
+// log registra el detalle técnico del fallo, que NUNCA se persiste. Para un
+// ProviderError se incluye su Detail (ya sin la API key, ver sanitizeDetail).
+func (f *attemptFailure) log(requestID uuid.UUID, attempt int) {
+	var providerErr *ProviderError
+	if errors.As(f.cause, &providerErr) {
+		log.Printf("request %s intento %d falló: %v (status=%d retryable=%v retry_after=%v detalle=%q)",
+			requestID, attempt, providerErr, providerErr.StatusCode, providerErr.Retryable, providerErr.RetryAfter, providerErr.Detail)
+		return
+	}
+	log.Printf("request %s intento %d falló: %v (retryable=%v)", requestID, attempt, f.cause, f.retryable)
 }

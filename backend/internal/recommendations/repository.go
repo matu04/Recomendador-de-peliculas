@@ -48,35 +48,62 @@ func (r *Repository) MarkFailed(ctx context.Context, id uuid.UUID, lastError str
 	return tag.RowsAffected() > 0, nil
 }
 
-// ClaimForProcessing inicia un intento de procesamiento: deja la request
-// en PROCESSING e incrementa attempts. Acepta tres estados de origen:
+// ClaimForProcessing inicia un intento de procesamiento, o cierra la request
+// si ya no le quedan intentos. La decisión es UNA sola sentencia atómica en
+// PostgreSQL, tomada sobre el valor de attempts que la fila tenía ANTES:
+//
+//   - attempts < maxAttempts: la request pasa a PROCESSING y attempts + 1.
+//   - attempts >= maxAttempts: la request pasa a FAILED, attempts NO cambia y
+//     last_error recibe exhaustedMessage. Devuelve ok=true con
+//     Request.Status == StatusFailed: el terminal ya quedó persistido y el
+//     caller no debe llamar a ningún proveedor. Esto ocurre al recuperar una
+//     request cuyo último intento se interrumpió (crash, shutdown) o si
+//     maxAttempts se redujo respecto de una request ya existente.
+//
+// Así attempts nunca supera maxAttempts por culpa de un claim: el flujo
+// normal jamás reclama con attempts >= maxAttempts (ante un fallo retryable
+// en el último intento pasa a FAILED en vez de reintentar), de modo que ese
+// caso solo puede ser una recuperación, sin importar el estado de origen.
+//
+// Estados de origen aceptados:
 //   - PENDING: primer intento.
 //   - RETRYING: nuevo intento tras un fallo temporal.
-//   - PROCESSING: recuperación tras un crash. Si el worker murió a mitad de
-//     un intento, la request quedó en PROCESSING y ReclaimAbandoned devolvió
-//     su mensaje a la cola; el nuevo claim debe poder retomarla. Cuenta como
-//     un intento más, lo que acota el reproceso de un "poison pill".
+//   - PROCESSING: recuperación tras un crash o shutdown. Un intento
+//     interrumpido cuenta como intento (esto acota el reproceso de un
+//     "poison pill").
 //
 // Las requests COMPLETED o FAILED nunca se reclaman (ok=false): es lo que
 // vuelve inocuo un mensaje duplicado en la cola.
 //
-// IMPORTANTE: como PROCESSING es reclamable, este UPDATE ya no garantiza
-// por sí solo que dos claims concurrentes no ganen ambos. La exclusión
-// mutua descansa en el invariante de un único worker secuencial (el mismo
-// del que depende ReclaimAbandoned). Con más de un worker habría que
-// distinguir "en curso" de "abandonado" (por ejemplo con un timestamp de
-// claim o un lease).
-func (r *Repository) ClaimForProcessing(ctx context.Context, id uuid.UUID) (Request, bool, error) {
+// IMPORTANTE: como PROCESSING es reclamable, este UPDATE no impide por sí
+// solo que dos claims concurrentes sobre una request PROCESSING avancen ambos
+// (aunque sí garantiza que attempts nunca pase de maxAttempts). La exclusión
+// mutua descansa en el invariante de un único worker secuencial (el mismo del
+// que depende ReclaimAbandoned). Con más de un worker habría que distinguir
+// "en curso" de "abandonado" (por ejemplo con un timestamp de claim o un
+// lease).
+func (r *Repository) ClaimForProcessing(ctx context.Context, id uuid.UUID, maxAttempts int, exhaustedMessage string) (Request, bool, error) {
+	if maxAttempts < 1 {
+		return Request{}, false, errors.New("maxAttempts debe ser al menos 1")
+	}
+
+	// Todas las expresiones del SET se evalúan contra la fila anterior, por
+	// eso "attempts >= $2" decide antes de incrementar.
 	req, err := scanRequest(r.pool.QueryRow(ctx,
 		`UPDATE recommendation_requests
-		 SET status = 'PROCESSING'::recommendation_status, attempts = attempts + 1, updated_at = now()
+		 SET status = CASE WHEN attempts >= $2::integer
+		                   THEN 'FAILED'::recommendation_status
+		                   ELSE 'PROCESSING'::recommendation_status END,
+		     attempts = CASE WHEN attempts >= $2::integer THEN attempts ELSE attempts + 1 END,
+		     last_error = CASE WHEN attempts >= $2::integer THEN $3::text ELSE last_error END,
+		     updated_at = now()
 		 WHERE id = $1 AND status IN (
 		     'PENDING'::recommendation_status,
 		     'RETRYING'::recommendation_status,
 		     'PROCESSING'::recommendation_status
 		 )
 		 RETURNING id, user_id, status, attempts, last_error, created_at, updated_at`,
-		id,
+		id, maxAttempts, exhaustedMessage,
 	))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
