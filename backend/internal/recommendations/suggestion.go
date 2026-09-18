@@ -1,0 +1,112 @@
+package recommendations
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Límites de validación de la salida del modelo. Aunque strict:true
+// garantiza la estructura, no garantiza que los valores sean sensatos ni
+// acotados: eso lo valida el backend.
+const (
+	maxSuggestionTitleRunes = 200
+	maxReasoningRunes       = 500
+	// minReleaseYear es el año de la primera película registrada. El máximo
+	// se calcula al validar (año actual + 1, por estrenos ya anunciados).
+	minReleaseYear = 1888
+)
+
+// ErrInvalidSuggestion indica que la salida del modelo no cumple el
+// contrato esperado (JSON inválido, campos faltantes o extra, valores
+// fuera de rango). El mensaje describe qué regla falló, nunca incluye el
+// contenido devuelto por el modelo.
+var ErrInvalidSuggestion = errors.New("salida del modelo inválida")
+
+// Suggestion es la película propuesta por el modelo. Todavía NO está
+// resuelta contra TMDB: no tiene tmdb_movie_id ni poster_path, y por eso
+// no es un Recommendation persistible.
+type Suggestion struct {
+	Title       string
+	ReleaseYear int
+	Reasoning   string
+}
+
+// rawSuggestion usa punteros para distinguir "campo ausente/null" de un
+// valor cero legítimo.
+type rawSuggestion struct {
+	Title       *string `json:"title"`
+	ReleaseYear *int    `json:"release_year"`
+	Reasoning   *string `json:"reasoning"`
+}
+
+// parseSuggestion decodifica y valida el content devuelto por el modelo.
+func parseSuggestion(content string) (Suggestion, error) {
+	dec := json.NewDecoder(strings.NewReader(content))
+	dec.DisallowUnknownFields()
+
+	var raw rawSuggestion
+	if err := dec.Decode(&raw); err != nil {
+		return Suggestion{}, fmt.Errorf("%w: JSON no válido para el esquema esperado", ErrInvalidSuggestion)
+	}
+	// Tras el objeto solo se tolera el final de la entrada.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return Suggestion{}, fmt.Errorf("%w: contenido extra después del JSON", ErrInvalidSuggestion)
+	}
+
+	if raw.Title == nil || raw.ReleaseYear == nil || raw.Reasoning == nil {
+		return Suggestion{}, fmt.Errorf("%w: falta algún campo obligatorio", ErrInvalidSuggestion)
+	}
+
+	title := strings.TrimSpace(*raw.Title)
+	if title == "" {
+		return Suggestion{}, fmt.Errorf("%w: title vacío", ErrInvalidSuggestion)
+	}
+	if utf8.RuneCountInString(title) > maxSuggestionTitleRunes {
+		return Suggestion{}, fmt.Errorf("%w: title demasiado largo", ErrInvalidSuggestion)
+	}
+	if containsControl(title) {
+		return Suggestion{}, fmt.Errorf("%w: title con caracteres de control", ErrInvalidSuggestion)
+	}
+
+	maxYear := time.Now().Year() + 1
+	if *raw.ReleaseYear < minReleaseYear || *raw.ReleaseYear > maxYear {
+		return Suggestion{}, fmt.Errorf("%w: release_year fuera de rango", ErrInvalidSuggestion)
+	}
+
+	reasoning := strings.TrimSpace(*raw.Reasoning)
+	if reasoning == "" {
+		return Suggestion{}, fmt.Errorf("%w: reasoning vacío", ErrInvalidSuggestion)
+	}
+	if utf8.RuneCountInString(reasoning) > maxReasoningRunes {
+		return Suggestion{}, fmt.Errorf("%w: reasoning demasiado largo", ErrInvalidSuggestion)
+	}
+
+	return Suggestion{Title: title, ReleaseYear: *raw.ReleaseYear, Reasoning: reasoning}, nil
+}
+
+func containsControl(s string) bool {
+	return strings.IndexFunc(s, unicode.IsControl) >= 0
+}
+
+// suggestionSchema es el JSON Schema que se envía con strict:true. Es
+// deliberadamente mínimo (tipos, required y additionalProperties:false,
+// que es lo que el modo strict exige): las longitudes y rangos se validan
+// en parseSuggestion, sin depender de qué keywords soporte el decodificador
+// restringido del proveedor.
+var suggestionSchema = json.RawMessage(bytes.TrimSpace([]byte(`{
+  "type": "object",
+  "properties": {
+    "title": {"type": "string"},
+    "release_year": {"type": "integer"},
+    "reasoning": {"type": "string"}
+  },
+  "required": ["title", "release_year", "reasoning"],
+  "additionalProperties": false
+}`)))
