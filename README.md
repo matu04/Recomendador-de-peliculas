@@ -27,9 +27,14 @@ Implementado y verificado hasta el momento:
   `GET /api/v1/movies/search?q=...`, protegidos con JWT, que consultan
   TMDB desde el backend (nunca desde el frontend) usando el API Read
   Access Token como Bearer token. No se persiste el catálogo de TMDB.
+- Likes: `PUT/DELETE /api/v1/likes/{tmdb_movie_id}` y `GET /api/v1/likes`,
+  protegidos con JWT. El usuario nunca envía su propio `user_id`: sale
+  siempre del token. Se persiste únicamente un snapshot mínimo de la
+  película (`title`, `poster_path`), sin acoplar `likes` al módulo
+  `movies` ni volver a consultar TMDB al dar like.
 
-El resto del flujo (likes, recomendaciones, worker, Groq, frontend
-Flutter) todavía no está implementado.
+El resto del flujo (recomendaciones, worker, Groq, frontend Flutter)
+todavía no está implementado.
 
 ## Requisitos
 
@@ -123,6 +128,41 @@ Respuestas de error:
   o si `search` no recibe `q`.
 - `502 Bad Gateway` si TMDB no responde correctamente (timeout, error de
   red o respuesta no exitosa); el detalle no se expone al cliente.
+
+## Likes
+
+Requieren el header `Authorization: Bearer <jwt>`. El `user_id` siempre
+sale del token; el cliente nunca lo envía.
+
+```bash
+curl -X PUT http://localhost:8080/api/v1/likes/603 \
+  -H "Authorization: Bearer <jwt>" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"The Matrix","poster_path":"/aOIuZAjPaRIE6CMzbazvcHuHXDc.jpg"}'
+
+curl -X DELETE http://localhost:8080/api/v1/likes/603 \
+  -H "Authorization: Bearer <jwt>"
+
+curl http://localhost:8080/api/v1/likes \
+  -H "Authorization: Bearer <jwt>"
+```
+
+`PUT` recibe `title` (obligatorio) y `poster_path` (opcional, puede ser
+`null`) como snapshot mínimo de la película — no se consulta TMDB al dar
+like. Es un upsert idempotente: devuelve `200 OK` tanto si crea el like
+como si actualiza uno existente para la misma película, con el estado
+persistido en el body.
+
+`DELETE` es idempotente: devuelve `204 No Content` exista o no el like.
+
+`GET` devuelve `200 OK` con `{"likes":[...]}` (`{"likes":[]}` si no tiene
+likes), ordenados por fecha de creación descendente.
+
+Respuestas de error:
+
+- `401 Unauthorized` si falta el JWT o es inválido.
+- `400 Bad Request` si `tmdb_movie_id` no es un entero positivo, o si
+  (en `PUT`) `title` falta o queda vacío tras quitar espacios.
 
 ## Detener los servicios
 

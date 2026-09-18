@@ -10,6 +10,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"backend/internal/auth"
+	"backend/internal/likes"
 	"backend/internal/movies"
 	"backend/internal/users"
 )
@@ -58,6 +59,9 @@ func main() {
 	moviesProvider := movies.NewTMDBProvider(tmdbToken)
 	moviesService := movies.NewService(moviesProvider)
 
+	likeRepo := likes.NewRepository(pool)
+	likeService := likes.NewService(likeRepo)
+
 	requireAuth := auth.RequireAuth([]byte(secret))
 
 	mux := http.NewServeMux()
@@ -66,6 +70,9 @@ func main() {
 	mux.HandleFunc("POST /api/v1/auth/login", auth.LoginHandler(authService))
 	mux.Handle("GET /api/v1/movies/popular", requireAuth(movies.PopularHandler(moviesService)))
 	mux.Handle("GET /api/v1/movies/search", requireAuth(movies.SearchHandler(moviesService)))
+	mux.Handle("PUT /api/v1/likes/{tmdb_movie_id}", requireAuth(likes.LikeHandler(likeService)))
+	mux.Handle("DELETE /api/v1/likes/{tmdb_movie_id}", requireAuth(likes.UnlikeHandler(likeService)))
+	mux.Handle("GET /api/v1/likes", requireAuth(likes.ListLikesHandler(likeService)))
 
 	addr := ":" + port()
 	log.Printf("api escuchando en %s", addr)
