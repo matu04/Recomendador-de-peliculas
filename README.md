@@ -436,6 +436,44 @@ Cerrar estas ventanas por completo requeriría mecanismos adicionales
 un *visibility timeout* con reclamo automático) que quedan fuera de este
 alcance.
 
+## Tests
+
+Tests unitarios (no necesitan servicios externos):
+
+```bash
+cd backend
+go test ./...
+```
+
+Los tests de integración usan PostgreSQL y Redis reales y están detrás del
+build tag `integration`. **Sin `-tags integration` no se compilan ni
+aparecen como omitidos**: `go test ./...` no avisa que faltan. Además,
+cada test se salta (`SKIP`) si no encuentra su variable de entorno, así
+que conviene usar `-v` y revisar en la salida completa que no haya líneas
+`--- SKIP` ni `FAIL`.
+
+Usar una base y un Redis **desechables**, nunca los de uso diario. Por
+ejemplo, con el Compose del proyecto (ajustar `POSTGRES_PORT` y
+`REDIS_PORT` en `.env` si esos puertos del host están ocupados):
+
+```bash
+docker compose up -d postgres redis migrate
+
+cd backend
+export TEST_DATABASE_URL="postgres://<usuario>:<password>@127.0.0.1:<POSTGRES_PORT>/<db>?sslmode=disable"
+export TEST_REDIS_ADDR="127.0.0.1:<REDIS_PORT>"
+go test -tags integration -v -count=1 ./...
+```
+
+- `TEST_DATABASE_URL`: tests de repositorios (`users`, `likes`,
+  `recommendations`), de la API HTTP de recomendaciones y del Processor.
+  Los datos de prueba se borran por ID, pero los usuarios creados por
+  algunos tests pueden quedar en la base.
+- `TEST_REDIS_ADDR`: tests de la cola y del Processor con Redis. Usan
+  claves con prefijo `test:` y UUID propio, y fallan en vez de limpiar
+  claves ajenas; no ejecutan `FLUSHDB`.
+- Los tests del Processor con Redis necesitan **ambas** variables.
+
 ## Detener los servicios
 
 ```bash
