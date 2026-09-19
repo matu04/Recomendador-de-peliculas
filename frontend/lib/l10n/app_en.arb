@@ -1,0 +1,34 @@
+{
+  "@@locale": "en",
+  "appTitle": "Movie recommender",
+
+  "loginTitle": "Sign in",
+  "registerTitle": "Create account",
+  "usernameLabel": "Username",
+  "passwordLabel": "Password",
+  "loginButton": "Sign in",
+  "registerButton": "Sign up",
+  "goToRegister": "No account yet? Sign up",
+  "goToLogin": "Already have an account? Sign in",
+
+  "validationUsernameLength": "The username must be between 3 and 32 characters long.",
+  "validationPasswordLength": "The password must be between 8 and 128 characters long.",
+
+  "errorInvalidCredentials": "Wrong username or password.",
+  "errorUsernameTaken": "That username is already taken.",
+  "errorInvalidInput": "The data does not meet the requirements.",
+  "errorNetwork": "Could not reach the server. Check your connection.",
+  "errorUnknown": "An unexpected error occurred. Please try again.",
+
+  "tabHome": "Home",
+  "tabProfile": "My profile",
+
+  "homeGreeting": "Hello, {username}",
+  "homeSessionActive": "Your session is active.",
+  "homeFavoritesCount": "{count, plural, =0{You have no favorite movies yet} =1{1 favorite movie} other{{count} favorite movies}}",
+
+  "profileLanguage": "Language",
+  "languageSpanish": "Español",
+  "languageEnglish": "English",
+  "logoutButton": "Sign out"
+}

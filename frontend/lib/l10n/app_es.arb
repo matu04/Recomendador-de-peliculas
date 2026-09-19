@@ -1,0 +1,44 @@
+{
+  "@@locale": "es",
+  "appTitle": "Recomendador de películas",
+
+  "loginTitle": "Iniciar sesión",
+  "registerTitle": "Crear cuenta",
+  "usernameLabel": "Nombre de usuario",
+  "passwordLabel": "Contraseña",
+  "loginButton": "Entrar",
+  "registerButton": "Registrarme",
+  "goToRegister": "¿No tienes cuenta? Regístrate",
+  "goToLogin": "¿Ya tienes cuenta? Inicia sesión",
+
+  "validationUsernameLength": "El nombre de usuario debe tener entre 3 y 32 caracteres.",
+  "validationPasswordLength": "La contraseña debe tener entre 8 y 128 caracteres.",
+
+  "errorInvalidCredentials": "Usuario o contraseña incorrectos.",
+  "errorUsernameTaken": "Ese nombre de usuario ya está en uso.",
+  "errorInvalidInput": "Los datos no cumplen los requisitos.",
+  "errorNetwork": "No se pudo conectar con el servidor. Revisa tu conexión.",
+  "errorUnknown": "Ocurrió un error inesperado. Inténtalo de nuevo.",
+
+  "tabHome": "Inicio",
+  "tabProfile": "Mi perfil",
+
+  "homeGreeting": "Hola, {username}",
+  "@homeGreeting": {
+    "placeholders": {
+      "username": {"type": "String"}
+    }
+  },
+  "homeSessionActive": "Tu sesión está activa.",
+  "homeFavoritesCount": "{count, plural, =0{Aún no tienes películas favoritas} =1{1 película favorita} other{{count} películas favoritas}}",
+  "@homeFavoritesCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+
+  "profileLanguage": "Idioma",
+  "languageSpanish": "Español",
+  "languageEnglish": "English",
+  "logoutButton": "Cerrar sesión"
+}

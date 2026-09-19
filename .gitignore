@@ -67,3 +67,6 @@ service-account*.json
 *.keystore
 id_rsa
 id_ed25519
+
+# Flutter: clases de localización generadas por flutter gen-l10n (se regeneran en pub get).
+frontend/lib/l10n/app_localizations*.dart

@@ -41,11 +41,18 @@ Implementado y verificado hasta el momento:
   `GET /api/v1/recommendations/{request_id}` están protegidos con JWT y
   aislados por usuario. Ver la sección **Recomendaciones** más abajo.
 
-Todavía no está implementado: el frontend Flutter.
+- Frontend Flutter Web (`frontend/`): registro, login, sesión persistente,
+  cierre de sesión, cambio de idioma (español/inglés) y las dos pestañas
+  principales (Inicio y Mi perfil) como base. Ver **Frontend** más abajo.
+
+Todavía no están en la interfaz: onboarding, solicitud y resultado de
+recomendaciones, fichas de películas, vistas y puntuaciones.
 
 ## Requisitos
 
 - Docker y Docker Compose.
+- Solo para desarrollar el frontend fuera de Docker: Flutter SDK 3.47.5 (la
+  misma versión que fija `frontend/Dockerfile`).
 
 ## Configuración
 
@@ -83,17 +90,31 @@ el valor recibido).
 docker compose up --build
 ```
 
-Esto levanta cinco servicios:
+Esto levanta seis servicios:
 
 - `postgres` (PostgreSQL 16)
 - `redis` (Redis 7)
 - `migrate` (aplica las migraciones de `backend/migrations` contra
   PostgreSQL y termina; la API espera a que finalice con éxito antes de
   arrancar)
-- `api` (API Go, expuesta en el puerto definido por `API_PORT`, por defecto `8080`)
+- `api` (API Go, publicada solo en `127.0.0.1:${API_PORT}`, por defecto `8080`)
 - `worker` (worker Go que consume `recommendations:pending` en Redis;
   mismo `Dockerfile` que `api`, mediante build multi-stage con un target
   distinto para cada binario)
+- `frontend` (Flutter Web compilado y servido por nginx en el puerto
+  `FRONTEND_PORT`, por defecto `3000`; reenvía `/api` a la API)
+
+La aplicación queda en `http://localhost:3000`. Para abrirla desde otro
+dispositivo de la red local, usar `http://<IP-de-esta-máquina>:3000`: el
+frontend escucha en todas las interfaces. PostgreSQL y Redis, en cambio, se
+publican **solo en `127.0.0.1`** (Redis no tiene contraseña), igual que la
+API. Los puertos `API_PORT`, `POSTGRES_PORT` y `REDIS_PORT` controlan
+únicamente el puerto del host: dentro de la red de Compose los servicios usan
+siempre 8080, 5432 y 6379. El navegador solo necesita el frontend: nginx
+reenvía `/api` a `api:8080`.
+
+La primera compilación del frontend descarga el SDK de Flutter dentro de la
+imagen y tarda varios minutos; las siguientes reutilizan la caché de Docker.
 
 ## Verificar que la API responde
 
@@ -436,13 +457,58 @@ Cerrar estas ventanas por completo requeriría mecanismos adicionales
 un *visibility timeout* con reclamo automático) que quedan fuera de este
 alcance.
 
+## Frontend
+
+Flutter Web con Riverpod (estado), go_router (navegación) y organización
+por features (`frontend/lib/features`). Solo habla con la API propia: nunca
+con TMDB ni con Groq, y no contiene claves.
+
+- **Mismo origen:** en Docker, nginx sirve la aplicación y reenvía `/api/`
+  a la API, así el navegador no necesita CORS ni conocer la dirección del
+  backend. La URL base es `/api/v1`; para apuntar a otra API en pruebas
+  locales, `--dart-define=API_BASE_URL=http://host:puerto/api/v1` (esa API
+  tendría que permitir CORS, que hoy no está implementado).
+- **Idiomas:** español (por defecto) e inglés, con cadenas en
+  `frontend/lib/l10n/*.arb`. Las clases de localización se generan solas
+  con `flutter pub get` y no se versionan.
+- **Sesión:** el JWT se guarda con `shared_preferences`, que en Web usa
+  `localStorage`. **No es un almacenamiento seguro frente a scripts
+  maliciosos**: cualquier script que se ejecute en el origen de la
+  aplicación (por ejemplo ante una vulnerabilidad XSS) podría leerlo. Se
+  acepta porque el token vence a los 60 minutos y no hay refresh tokens.
+  Si la API rechaza el token, la aplicación cierra la sesión sola.
+- **iOS y Android:** las carpetas `ios/` y `android/` existen para dejar la
+  estructura lista, pero no se compilan ni se prueban en este entorno (no
+  hay Xcode ni Android SDK). Solo Web está verificado.
+
+Desarrollo local con el SDK de Flutter instalado:
+
+```bash
+cd frontend
+flutter pub get
+dart analyze
+flutter test
+```
+
+Si la ruta del repositorio contiene caracteres no ASCII (por ejemplo una
+tilde), `flutter analyze` puede fallar al iniciar el servidor de análisis;
+`dart analyze` hace lo mismo y funciona.
+
 ## Tests
 
-Tests unitarios (no necesitan servicios externos):
+Tests unitarios del backend (no necesitan servicios externos):
 
 ```bash
 cd backend
 go test ./...
+```
+
+Tests del frontend (cliente HTTP, sesión y flujo de la aplicación contra un
+backend falso, sin red):
+
+```bash
+cd frontend
+flutter test
 ```
 
 Los tests de integración usan PostgreSQL y Redis reales y están detrás del
