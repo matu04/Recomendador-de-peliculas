@@ -137,3 +137,35 @@ func TestProvider_NetworkError_ReturnsErrUpstream(t *testing.T) {
 func isErrUpstream(err error) bool {
 	return errors.Is(err, ErrUpstream)
 }
+
+func TestProvider_Genres_SendsLanguageAndParses(t *testing.T) {
+	var gotPath, gotLanguage, gotAuth string
+	provider := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotLanguage, gotAuth = r.URL.Path, r.URL.Query().Get("language"), r.Header.Get("Authorization")
+		w.Write([]byte(`{"genres":[{"id":28,"name":"Acción"},{"id":12,"name":"Aventura"}]}`))
+	})
+
+	genres, err := provider.Genres(context.Background(), "es-ES")
+	if err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	if gotPath != "/genre/movie/list" || gotLanguage != "es-ES" || gotAuth != "Bearer test-token" {
+		t.Fatalf("petición inesperada: path=%q language=%q auth=%q", gotPath, gotLanguage, gotAuth)
+	}
+	if len(genres) != 2 || genres[0] != (Genre{ID: 28, Name: "Acción"}) {
+		t.Fatalf("géneros inesperados: %+v", genres)
+	}
+}
+
+func TestProvider_Genres_UpstreamFailuresWrapErrUpstream(t *testing.T) {
+	cases := map[string]http.HandlerFunc{
+		"500":  func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
+		"json": func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`no es json`)) },
+	}
+	for name, handler := range cases {
+		provider := newTestProvider(t, handler)
+		if _, err := provider.Genres(context.Background(), "es-ES"); !errors.Is(err, ErrUpstream) {
+			t.Fatalf("%s: se esperaba ErrUpstream, fue %v", name, err)
+		}
+	}
+}

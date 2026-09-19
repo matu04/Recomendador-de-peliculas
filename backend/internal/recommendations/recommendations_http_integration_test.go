@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"backend/internal/auth"
+	"backend/internal/likes"
 )
 
 // Estos tests atraviesan HTTP → JWT → handlers → service → repository con
@@ -24,7 +25,7 @@ var httpTestSecret = []byte("http-integration-secret")
 
 func newHTTPMux(t *testing.T, repo *Repository) *http.ServeMux {
 	t.Helper()
-	svc := NewService(repo, &fakeQueue{})
+	svc := NewService(repo, &fakeQueue{}, enoughFavorites(), 5)
 	requireAuth := auth.RequireAuth(httpTestSecret)
 
 	mux := http.NewServeMux()
@@ -271,5 +272,47 @@ func TestRecommendationsHTTP_InconsistentCompleted_500ForSingle_KeptNullInList(t
 	}
 	if resp.Requests[1].Recommendation == nil || resp.Requests[1].Recommendation.Title != "Buena" {
 		t.Fatalf("el ítem consistente conserva su recomendación: %+v", resp.Requests[1])
+	}
+}
+
+// TestRecommendationsHTTP_Create_RequiresMinimumFavorites cuenta las favoritas
+// reales en PostgreSQL: con 4 responde 422 y no deja nada en cola ni en la base;
+// con 5 acepta (202) y encola.
+func TestRecommendationsHTTP_Create_RequiresMinimumFavorites(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	queue := &fakeQueue{}
+	likeService := likes.NewService(likes.NewRepository(pool))
+	svc := NewService(repo, queue, likeService, likes.MinFavoritesForRecommendation)
+	mux := http.NewServeMux()
+	mux.Handle("POST /api/v1/recommendations", auth.RequireAuth(httpTestSecret)(CreateRequestHandler(svc)))
+	userID := createTestUser(t, pool, "rec_gate_"+uuid.NewString())
+
+	post := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/recommendations", nil)
+		req.Header.Set("Authorization", "Bearer "+tokenFor(t, userID))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for id := 1; id <= 4; id++ {
+		likeService.Like(t.Context(), userID, id, "Película", nil)
+	}
+	rec := post()
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `"code":"not_enough_favorites"`) ||
+		!strings.Contains(rec.Body.String(), `"current":4`) || !strings.Contains(rec.Body.String(), `"required":5`) {
+		t.Fatalf("con 4 favoritas se esperaba 422 not_enough_favorites, fue %d: %s", rec.Code, rec.Body.String())
+	}
+	var created int
+	pool.QueryRow(t.Context(), `SELECT count(*) FROM recommendation_requests WHERE user_id = $1`, userID).Scan(&created)
+	if created != 0 || queue.enqueueCalled {
+		t.Fatalf("no debe crearse ni encolarse nada (solicitudes=%d, encolado=%v)", created, queue.enqueueCalled)
+	}
+
+	likeService.Like(t.Context(), userID, 5, "Película", nil)
+	rec = post()
+	if rec.Code != http.StatusAccepted || !queue.enqueueCalled {
+		t.Fatalf("con 5 favoritas se esperaba 202 y encolar, fue %d: %s", rec.Code, rec.Body.String())
 	}
 }

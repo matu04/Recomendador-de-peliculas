@@ -77,6 +77,15 @@ type errorResponse struct {
 	RequestID string `json:"request_id,omitempty"`
 }
 
+// notEnoughFavoritesResponse lleva un code estable para que la interfaz pueda
+// traducir el mensaje sin depender del texto del servidor.
+type notEnoughFavoritesResponse struct {
+	Error    string `json:"error"`
+	Code     string `json:"code"`
+	Required int    `json:"required"`
+	Current  int    `json:"current"`
+}
+
 func CreateRequestHandler(svc recommendationsService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID, ok := auth.UserIDFromContext(r.Context())
@@ -87,6 +96,16 @@ func CreateRequestHandler(svc recommendationsService) http.HandlerFunc {
 
 		req, err := svc.CreateRequest(r.Context(), userID)
 		if err != nil {
+			var notEnough *NotEnoughFavoritesError
+			if errors.As(err, &notEnough) {
+				writeJSON(w, http.StatusUnprocessableEntity, notEnoughFavoritesResponse{
+					Error:    notEnough.Error(),
+					Code:     "not_enough_favorites",
+					Required: notEnough.Required,
+					Current:  notEnough.Current,
+				})
+				return
+			}
 			if errors.Is(err, ErrEnqueueFailed) {
 				writeJSON(w, http.StatusServiceUnavailable, errorResponse{
 					Error:     "no se pudo encolar la solicitud",

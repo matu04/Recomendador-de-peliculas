@@ -21,6 +21,7 @@ type likeRepository interface {
 	Upsert(ctx context.Context, userID uuid.UUID, tmdbMovieID int, title string, posterPath *string) (Like, error)
 	Delete(ctx context.Context, userID uuid.UUID, tmdbMovieID int) error
 	ListByUser(ctx context.Context, userID uuid.UUID) ([]Like, error)
+	CountByUser(ctx context.Context, userID uuid.UUID) (int, error)
 }
 
 type Service struct {
@@ -51,4 +52,9 @@ func (s *Service) Unlike(ctx context.Context, userID uuid.UUID, tmdbMovieID int)
 
 func (s *Service) List(ctx context.Context, userID uuid.UUID) ([]Like, error) {
 	return s.repo.ListByUser(ctx, userID)
+}
+
+// Count devuelve cuántas películas favoritas tiene el usuario.
+func (s *Service) Count(ctx context.Context, userID uuid.UUID) (int, error) {
+	return s.repo.CountByUser(ctx, userID)
 }

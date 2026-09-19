@@ -3,6 +3,7 @@ package recommendations
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 
 	"github.com/google/uuid"
@@ -17,6 +18,17 @@ var ErrEnqueueFailed = errors.New("no se pudo encolar la solicitud")
 // transacción, así que solo podría ocurrir por corrupción o manipulación
 // manual. El detalle es interno: nunca se expone al cliente.
 var ErrInconsistentState = errors.New("solicitud COMPLETED sin recomendación")
+
+// NotEnoughFavoritesError indica que el usuario todavía no tiene las favoritas
+// mínimas para solicitar una recomendación. No se crea ninguna solicitud.
+type NotEnoughFavoritesError struct {
+	Current  int
+	Required int
+}
+
+func (e *NotEnoughFavoritesError) Error() string {
+	return fmt.Sprintf("se necesitan al menos %d películas favoritas (hay %d)", e.Required, e.Current)
+}
 
 // historyLimit es el máximo de solicitudes que devuelve el historial. Es fijo y
 // documentado: para este alcance no hace falta paginación.
@@ -33,20 +45,35 @@ type serviceQueue interface {
 	Enqueue(ctx context.Context, requestID uuid.UUID) error
 }
 
+// favoritesCounter cuenta las favoritas del usuario; lo satisface likes.Service.
+type favoritesCounter interface {
+	Count(ctx context.Context, userID uuid.UUID) (int, error)
+}
+
 type Service struct {
-	repo  serviceRepository
-	queue serviceQueue
+	repo         serviceRepository
+	queue        serviceQueue
+	favorites    favoritesCounter
+	minFavorites int
 }
 
-func NewService(repo serviceRepository, queue serviceQueue) *Service {
-	return &Service{repo: repo, queue: queue}
+func NewService(repo serviceRepository, queue serviceQueue, favorites favoritesCounter, minFavorites int) *Service {
+	return &Service{repo: repo, queue: queue, favorites: favorites, minFavorites: minFavorites}
 }
 
-// CreateRequest inserta la solicitud y la encola. Si el enqueue falla, la
+// CreateRequest exige el mínimo de favoritas, inserta la solicitud y la encola. Si el enqueue falla, la
 // solicitud queda persistida como FAILED (ver diseño aprobado en §5): no
 // se revierte el insert, para conservar un rastro auditable en lugar de
 // dejar un request "fantasma" en PENDING que nadie va a procesar nunca.
 func (s *Service) CreateRequest(ctx context.Context, userID uuid.UUID) (Request, error) {
+	count, err := s.favorites.Count(ctx, userID)
+	if err != nil {
+		return Request{}, err
+	}
+	if count < s.minFavorites {
+		return Request{}, &NotEnoughFavoritesError{Current: count, Required: s.minFavorites}
+	}
+
 	req, err := s.repo.Create(ctx, userID)
 	if err != nil {
 		return Request{}, err

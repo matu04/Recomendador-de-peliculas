@@ -129,37 +129,60 @@ func (p *TMDBProvider) get(ctx context.Context, path string, query url.Values) (
 	return result, nil
 }
 
-// fetch hace la petición GET y decodifica la respuesta cruda de TMDB. Todos
-// los errores envuelven ErrUpstream; los rechazos definitivos además
-// ErrUpstreamPermanent (ver isPermanentStatus).
+// fetch hace la petición GET y decodifica la respuesta paginada de TMDB.
 func (p *TMDBProvider) fetch(ctx context.Context, path string, query url.Values) (tmdbResponse, error) {
+	var parsed tmdbResponse
+	if err := p.getJSON(ctx, path, query, &parsed); err != nil {
+		return tmdbResponse{}, err
+	}
+	return parsed, nil
+}
+
+// Genres devuelve la lista de géneros de películas con los nombres en el
+// idioma indicado (etiqueta de TMDB, por ejemplo "es-ES").
+func (p *TMDBProvider) Genres(ctx context.Context, tmdbLanguage string) ([]Genre, error) {
+	var parsed struct {
+		Genres []Genre `json:"genres"`
+	}
+	if err := p.getJSON(ctx, "/genre/movie/list", url.Values{"language": {tmdbLanguage}}, &parsed); err != nil {
+		return nil, err
+	}
+	if parsed.Genres == nil {
+		return []Genre{}, nil
+	}
+	return parsed.Genres, nil
+}
+
+// getJSON hace la petición GET y decodifica el JSON en out. Todos los errores
+// envuelven ErrUpstream; los rechazos definitivos además ErrUpstreamPermanent
+// (ver isPermanentStatus).
+func (p *TMDBProvider) getJSON(ctx context.Context, path string, query url.Values, out any) error {
 	reqURL := p.baseURL + path + "?" + query.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
-		return tmdbResponse{}, fmt.Errorf("%w: creando la petición: %v", ErrUpstream, err)
+		return fmt.Errorf("%w: creando la petición: %v", ErrUpstream, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+p.accessToken)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return tmdbResponse{}, fmt.Errorf("%w: %v", ErrUpstream, err)
+		return fmt.Errorf("%w: %v", ErrUpstream, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if isPermanentStatus(resp.StatusCode) {
-			return tmdbResponse{}, fmt.Errorf("%w: status %d: %w", ErrUpstream, resp.StatusCode, ErrUpstreamPermanent)
+			return fmt.Errorf("%w: status %d: %w", ErrUpstream, resp.StatusCode, ErrUpstreamPermanent)
 		}
-		return tmdbResponse{}, fmt.Errorf("%w: status %d", ErrUpstream, resp.StatusCode)
+		return fmt.Errorf("%w: status %d", ErrUpstream, resp.StatusCode)
 	}
 
-	var parsed tmdbResponse
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return tmdbResponse{}, fmt.Errorf("%w: respuesta inválida: %v", ErrUpstream, err)
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("%w: respuesta inválida: %v", ErrUpstream, err)
 	}
-	return parsed, nil
+	return nil
 }
 
 // isPermanentStatus: un 4xx es un rechazo que reintentar no arregla, salvo

@@ -4,9 +4,15 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 type fakeProvider struct {
+	genresCalls    int
+	genresLanguage string
+	genresResult   []Genre
+	genresErr      error
+
 	popularCalledWith int
 	searchCalledWith  struct {
 		query string
@@ -14,6 +20,12 @@ type fakeProvider struct {
 	}
 	result PagedResult
 	err    error
+}
+
+func (f *fakeProvider) Genres(ctx context.Context, tmdbLanguage string) ([]Genre, error) {
+	f.genresCalls++
+	f.genresLanguage = tmdbLanguage
+	return f.genresResult, f.genresErr
 }
 
 func (f *fakeProvider) Popular(ctx context.Context, page int) (PagedResult, error) {
@@ -107,5 +119,94 @@ func TestService_PropagatesProviderError(t *testing.T) {
 	_, err := svc.Popular(context.Background(), 1)
 	if !errors.Is(err, ErrUpstream) {
 		t.Fatalf("se esperaba que el error del provider se propague, fue %v", err)
+	}
+}
+
+func TestService_Genres_CachesPerLanguageAndMapsToTMDBTags(t *testing.T) {
+	provider := &fakeProvider{genresResult: []Genre{{ID: 28, Name: "Acción"}}}
+	svc := NewService(provider)
+
+	for i := 0; i < 3; i++ {
+		genres, err := svc.Genres(context.Background(), "es")
+		if err != nil || len(genres) != 1 {
+			t.Fatalf("llamada %d: %v, %v", i, genres, err)
+		}
+	}
+	if provider.genresCalls != 1 || provider.genresLanguage != "es-ES" {
+		t.Fatalf("se esperaba 1 sola llamada a TMDB con es-ES, hubo %d con %q", provider.genresCalls, provider.genresLanguage)
+	}
+
+	if _, err := svc.Genres(context.Background(), "en"); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	if provider.genresCalls != 2 || provider.genresLanguage != "en-US" {
+		t.Fatalf("otro idioma debe consultar de nuevo con en-US, hubo %d con %q", provider.genresCalls, provider.genresLanguage)
+	}
+}
+
+func TestService_Genres_EmptyLanguageDefaultsToSpanish(t *testing.T) {
+	provider := &fakeProvider{genresResult: []Genre{{ID: 28, Name: "Acción"}}}
+
+	if _, err := NewService(provider).Genres(context.Background(), ""); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	if provider.genresLanguage != "es-ES" {
+		t.Fatalf("se esperaba es-ES, fue %q", provider.genresLanguage)
+	}
+}
+
+func TestService_Genres_InvalidLanguage_DoesNotCallProvider(t *testing.T) {
+	provider := &fakeProvider{}
+
+	_, err := NewService(provider).Genres(context.Background(), "fr")
+
+	if !errors.Is(err, ErrInvalidLanguage) || provider.genresCalls != 0 {
+		t.Fatalf("se esperaba ErrInvalidLanguage sin llamar al provider, fue %v (llamadas=%d)", err, provider.genresCalls)
+	}
+}
+
+func TestService_Genres_RefreshesAfterTTL(t *testing.T) {
+	provider := &fakeProvider{genresResult: []Genre{{ID: 1, Name: "A"}}}
+	svc := NewService(provider)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+
+	svc.Genres(context.Background(), "es")
+	now = now.Add(genresCacheTTL - time.Minute)
+	svc.Genres(context.Background(), "es")
+	if provider.genresCalls != 1 {
+		t.Fatalf("dentro del TTL no debe volver a consultar, hubo %d llamadas", provider.genresCalls)
+	}
+
+	now = now.Add(2 * time.Minute)
+	svc.Genres(context.Background(), "es")
+	if provider.genresCalls != 2 {
+		t.Fatalf("vencido el TTL debe consultar de nuevo, hubo %d llamadas", provider.genresCalls)
+	}
+}
+
+func TestService_Genres_ServesStaleCopyWhenRefreshFails(t *testing.T) {
+	provider := &fakeProvider{genresResult: []Genre{{ID: 1, Name: "A"}}}
+	svc := NewService(provider)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+	svc.Genres(context.Background(), "es")
+
+	now = now.Add(genresCacheTTL + time.Hour)
+	provider.genresErr = ErrUpstream
+	genres, err := svc.Genres(context.Background(), "es")
+
+	if err != nil || len(genres) != 1 {
+		t.Fatalf("se esperaba la copia vencida sin error, fue %v, %v", genres, err)
+	}
+}
+
+func TestService_Genres_UpstreamErrorWithoutCache_IsReturned(t *testing.T) {
+	provider := &fakeProvider{genresErr: ErrUpstream}
+
+	_, err := NewService(provider).Genres(context.Background(), "es")
+
+	if !errors.Is(err, ErrUpstream) {
+		t.Fatalf("se esperaba ErrUpstream, fue %v", err)
 	}
 }

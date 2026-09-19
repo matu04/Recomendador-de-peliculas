@@ -106,6 +106,26 @@ func TestCreateRequestHandler_EnqueueFailure_Maps503WithRequestID(t *testing.T) 
 	}
 }
 
+func TestCreateRequestHandler_NotEnoughFavorites_Maps422WithStableCode(t *testing.T) {
+	svc := &fakeService{createErr: &NotEnoughFavoritesError{Current: 3, Required: 5}}
+	handler, secret, userID := authenticated(t, CreateRequestHandler(svc))
+
+	req := withBearer(httptest.NewRequest(http.MethodPost, "/api/v1/recommendations", nil), secret, userID)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("esperado 422, fue %d: %s", rec.Code, rec.Body.String())
+	}
+	var body notEnoughFavoritesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body no es JSON válido: %v", err)
+	}
+	if body.Code != "not_enough_favorites" || body.Required != 5 || body.Current != 3 || body.Error == "" {
+		t.Fatalf("body inesperado: %+v", body)
+	}
+}
+
 func TestCreateRequestHandler_UnexpectedError_Maps500(t *testing.T) {
 	svc := &fakeService{createErr: errNonSentinel("db down")}
 	handler, secret, userID := authenticated(t, CreateRequestHandler(svc))

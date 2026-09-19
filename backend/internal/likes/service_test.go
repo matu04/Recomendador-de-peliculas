@@ -39,6 +39,10 @@ func (f *fakeRepository) Delete(ctx context.Context, userID uuid.UUID, tmdbMovie
 	return f.err
 }
 
+func (f *fakeRepository) CountByUser(ctx context.Context, userID uuid.UUID) (int, error) {
+	return len(f.list), f.err
+}
+
 func (f *fakeRepository) ListByUser(ctx context.Context, userID uuid.UUID) ([]Like, error) {
 	return f.list, f.err
 }
@@ -150,5 +154,24 @@ func TestService_List_ReturnsRepositoryResults(t *testing.T) {
 	}
 	if len(result) != 1 || result[0].TMDBMovieID != 603 {
 		t.Fatalf("resultado inesperado: %+v", result)
+	}
+}
+
+func TestService_Count_ReturnsNumberOfFavorites(t *testing.T) {
+	repo := &fakeRepository{list: []Like{{TMDBMovieID: 1}, {TMDBMovieID: 2}, {TMDBMovieID: 3}}}
+	svc := NewService(repo)
+
+	count, err := svc.Count(context.Background(), uuid.New())
+	if err != nil || count != 3 {
+		t.Fatalf("se esperaba 3 sin error, fue %d, %v", count, err)
+	}
+}
+
+func TestService_Count_PropagatesRepositoryError(t *testing.T) {
+	repoErr := errors.New("db down")
+	svc := NewService(&fakeRepository{err: repoErr})
+
+	if _, err := svc.Count(context.Background(), uuid.New()); !errors.Is(err, repoErr) {
+		t.Fatalf("se esperaba el error del repositorio, fue %v", err)
 	}
 }

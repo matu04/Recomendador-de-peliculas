@@ -11,3 +11,7 @@ type Like struct {
 	PosterPath  *string
 	CreatedAt   time.Time
 }
+
+// MinFavoritesForRecommendation es la cantidad mínima de favoritas para poder
+// solicitar una recomendación (y para completar el onboarding).
+const MinFavoritesForRecommendation = 5

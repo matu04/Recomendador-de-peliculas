@@ -3,14 +3,24 @@ package movies
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
 type fakeService struct {
 	result PagedResult
 	err    error
+
+	genres         []Genre
+	genresLanguage string
+}
+
+func (f *fakeService) Genres(ctx context.Context, language string) ([]Genre, error) {
+	f.genresLanguage = language
+	return f.genres, f.err
 }
 
 func (f *fakeService) Popular(ctx context.Context, page int) (PagedResult, error) {
@@ -177,5 +187,52 @@ func TestSearchHandler_InvalidPage(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status esperado %d, recibido %d", http.StatusBadRequest, rec.Code)
+	}
+}
+
+func TestGenresHandler_Success_ReturnsGenresAndPassesLanguage(t *testing.T) {
+	svc := &fakeService{genres: []Genre{{ID: 28, Name: "Acción"}}}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/movies/genres?language=en", nil)
+	rec := httptest.NewRecorder()
+
+	GenresHandler(svc)(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("esperado 200, fue %d: %s", rec.Code, rec.Body.String())
+	}
+	var body genresResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body no es JSON válido: %v", err)
+	}
+	if len(body.Genres) != 1 || body.Genres[0].Name != "Acción" || svc.genresLanguage != "en" {
+		t.Fatalf("resultado inesperado: %+v (language=%q)", body, svc.genresLanguage)
+	}
+}
+
+func TestGenresHandler_EmptyList_IsAnEmptyArrayNotNull(t *testing.T) {
+	rec := httptest.NewRecorder()
+
+	GenresHandler(&fakeService{})(rec, httptest.NewRequest(http.MethodGet, "/api/v1/movies/genres", nil))
+
+	if !strings.Contains(rec.Body.String(), `"genres":[]`) {
+		t.Fatalf("se esperaba un arreglo vacío, fue %s", rec.Body.String())
+	}
+}
+
+func TestGenresHandler_ErrorMapping(t *testing.T) {
+	cases := map[string]struct {
+		err    error
+		status int
+	}{
+		"idioma inválido": {ErrInvalidLanguage, http.StatusBadRequest},
+		"TMDB caído":      {ErrUpstream, http.StatusBadGateway},
+		"error interno":   {errors.New("boom"), http.StatusInternalServerError},
+	}
+	for name, tc := range cases {
+		rec := httptest.NewRecorder()
+		GenresHandler(&fakeService{err: tc.err})(rec, httptest.NewRequest(http.MethodGet, "/api/v1/movies/genres", nil))
+		if rec.Code != tc.status {
+			t.Errorf("%s: esperado %d, fue %d", name, tc.status, rec.Code)
+		}
 	}
 }

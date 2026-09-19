@@ -135,4 +135,40 @@ void main() {
       expect(await client.get('/likes'), isEmpty);
     },
   );
+
+  test(
+    'PUT y DELETE usan el método correcto y un 204 sin cuerpo no es un error',
+    () async {
+      final seen = <String>[];
+      final client = _client((request) async {
+        seen.add('${request.method} ${request.url.path}');
+        return request.method == 'DELETE'
+            ? http.Response('', 204)
+            : _json(200, {'ok': true});
+      }, token: 'abc');
+
+      await client.put('/me/preferences', body: {'taste_description': 'x'});
+      await client.delete('/likes/603');
+
+      expect(seen, ['PUT /api/v1/me/preferences', 'DELETE /api/v1/likes/603']);
+    },
+  );
+
+  test('un error conserva el code estable del backend', () async {
+    final client = _client(
+      (request) async => _json(422, {
+        'error': 'se necesitan al menos 5 películas favoritas',
+        'code': 'not_enough_favorites',
+      }),
+    );
+
+    await expectLater(
+      client.post('/recommendations'),
+      throwsA(
+        isA<ApiException>()
+            .having((e) => e.statusCode, 'statusCode', 422)
+            .having((e) => e.code, 'code', 'not_enough_favorites'),
+      ),
+    );
+  });
 }

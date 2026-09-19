@@ -31,3 +31,9 @@ type SearchCandidate struct {
 	ReleaseDate   string
 	PosterPath    *string
 }
+
+// Genre es un género de películas de TMDB, con su nombre en el idioma pedido.
+type Genre struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}

@@ -43,6 +43,15 @@ func (r *Repository) Delete(ctx context.Context, userID uuid.UUID, tmdbMovieID i
 	return err
 }
 
+func (r *Repository) CountByUser(ctx context.Context, userID uuid.UUID) (int, error) {
+	var count int
+	err := r.pool.QueryRow(ctx,
+		`SELECT count(*) FROM movie_likes WHERE user_id = $1`,
+		userID,
+	).Scan(&count)
+	return count, err
+}
+
 func (r *Repository) ListByUser(ctx context.Context, userID uuid.UUID) ([]Like, error) {
 	rows, err := r.pool.Query(ctx,
 		`SELECT tmdb_movie_id, title, poster_path, created_at

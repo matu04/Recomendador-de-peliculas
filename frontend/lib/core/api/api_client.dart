@@ -9,15 +9,20 @@ import 'package:http/http.dart' as http;
 /// [serverMessage] viene en español desde el backend y solo sirve para
 /// diagnóstico: la interfaz traduce según el status, no lo muestra.
 class ApiException implements Exception {
-  const ApiException({this.statusCode, this.serverMessage});
+  const ApiException({this.statusCode, this.serverMessage, this.code});
 
   /// Respuesta 2xx con un cuerpo que no cumple el contrato esperado.
   const ApiException.invalidResponse()
     : statusCode = 0,
-      serverMessage = 'respuesta inesperada';
+      serverMessage = 'respuesta inesperada',
+      code = null;
 
   final int? statusCode;
   final String? serverMessage;
+
+  /// Código estable que el backend agrega a algunos errores (por ejemplo
+  /// not_enough_favorites) para que la interfaz no dependa del texto.
+  final String? code;
 
   bool get isNetworkError => statusCode == null;
 
@@ -49,6 +54,11 @@ class ApiClient {
     String path, {
     Map<String, dynamic>? body,
   }) => _send('POST', path, body: body);
+
+  Future<Map<String, dynamic>> put(String path, {Map<String, dynamic>? body}) =>
+      _send('PUT', path, body: body);
+
+  Future<void> delete(String path) => _send('DELETE', path);
 
   Future<Map<String, dynamic>> _send(
     String method,
@@ -86,6 +96,7 @@ class ApiClient {
     throw ApiException(
       statusCode: response.statusCode,
       serverMessage: decoded?['error'] as String?,
+      code: decoded?['code'] as String?,
     );
   }
 

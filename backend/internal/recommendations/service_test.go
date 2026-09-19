@@ -19,6 +19,7 @@ type fakeRepository struct {
 	getErr           error
 	listResult       []RequestView
 	listErr          error
+	createCalled     bool
 	// Argumentos con que el servicio llamó al repositorio.
 	getCalledUserID  uuid.UUID
 	listCalledUserID uuid.UUID
@@ -26,6 +27,7 @@ type fakeRepository struct {
 }
 
 func (f *fakeRepository) Create(ctx context.Context, userID uuid.UUID) (Request, error) {
+	f.createCalled = true
 	if f.createErr != nil {
 		return Request{}, f.createErr
 	}
@@ -65,11 +67,78 @@ func (f *fakeQueue) Enqueue(ctx context.Context, requestID uuid.UUID) error {
 	return f.enqueueErr
 }
 
+type fakeFavorites struct {
+	count        int
+	err          error
+	calledWithID uuid.UUID
+}
+
+func (f *fakeFavorites) Count(ctx context.Context, userID uuid.UUID) (int, error) {
+	f.calledWithID = userID
+	return f.count, f.err
+}
+
+func enoughFavorites() *fakeFavorites { return &fakeFavorites{count: 5} }
+
+func TestService_CreateRequest_NotEnoughFavorites_CreatesNothing(t *testing.T) {
+	for _, count := range []int{0, 1, 4} {
+		repo := &fakeRepository{createResult: Request{ID: uuid.New(), Status: StatusPending}}
+		queue := &fakeQueue{}
+		favorites := &fakeFavorites{count: count}
+		svc := NewService(repo, queue, favorites, 5)
+
+		userID := uuid.New()
+		_, err := svc.CreateRequest(context.Background(), userID)
+
+		var notEnough *NotEnoughFavoritesError
+		if !errors.As(err, &notEnough) {
+			t.Fatalf("count=%d: se esperaba NotEnoughFavoritesError, fue %v", count, err)
+		}
+		if notEnough.Current != count || notEnough.Required != 5 {
+			t.Fatalf("count=%d: datos del error inesperados: %+v", count, notEnough)
+		}
+		if repo.createCalled || queue.enqueueCalled {
+			t.Fatalf("count=%d: no debe crearse ni encolarse nada (create=%v enqueue=%v)", count, repo.createCalled, queue.enqueueCalled)
+		}
+		if favorites.calledWithID != userID {
+			t.Fatalf("count=%d: las favoritas deben contarse del usuario que solicita", count)
+		}
+	}
+}
+
+func TestService_CreateRequest_ExactlyMinimumFavorites_IsAccepted(t *testing.T) {
+	repo := &fakeRepository{createResult: Request{ID: uuid.New(), Status: StatusPending}}
+	svc := NewService(repo, &fakeQueue{}, &fakeFavorites{count: 5}, 5)
+
+	if _, err := svc.CreateRequest(context.Background(), uuid.New()); err != nil {
+		t.Fatalf("con exactamente 5 favoritas debe aceptarse, fue %v", err)
+	}
+	if !repo.createCalled {
+		t.Fatal("se esperaba que se creara la solicitud")
+	}
+}
+
+func TestService_CreateRequest_FavoritesCountError_CreatesNothing(t *testing.T) {
+	countErr := errors.New("db down")
+	repo := &fakeRepository{}
+	queue := &fakeQueue{}
+	svc := NewService(repo, queue, &fakeFavorites{err: countErr}, 5)
+
+	_, err := svc.CreateRequest(context.Background(), uuid.New())
+
+	if !errors.Is(err, countErr) {
+		t.Fatalf("se esperaba que el error se propague, fue %v", err)
+	}
+	if repo.createCalled || queue.enqueueCalled {
+		t.Fatal("ante un error al contar no debe crearse ni encolarse nada")
+	}
+}
+
 func TestService_CreateRequest_Success(t *testing.T) {
 	id := uuid.New()
 	repo := &fakeRepository{createResult: Request{ID: id, Status: StatusPending}}
 	queue := &fakeQueue{}
-	svc := NewService(repo, queue)
+	svc := NewService(repo, queue, enoughFavorites(), 5)
 
 	userID := uuid.New()
 	req, err := svc.CreateRequest(context.Background(), userID)
@@ -91,7 +160,7 @@ func TestService_CreateRequest_RepositoryError(t *testing.T) {
 	repoErr := errors.New("db down")
 	repo := &fakeRepository{createErr: repoErr}
 	queue := &fakeQueue{}
-	svc := NewService(repo, queue)
+	svc := NewService(repo, queue, enoughFavorites(), 5)
 
 	_, err := svc.CreateRequest(context.Background(), uuid.New())
 	if !errors.Is(err, repoErr) {
@@ -106,7 +175,7 @@ func TestService_CreateRequest_EnqueueFailure_MarksFailed(t *testing.T) {
 	id := uuid.New()
 	repo := &fakeRepository{createResult: Request{ID: id, Status: StatusPending}}
 	queue := &fakeQueue{enqueueErr: ErrQueue}
-	svc := NewService(repo, queue)
+	svc := NewService(repo, queue, enoughFavorites(), 5)
 
 	req, err := svc.CreateRequest(context.Background(), uuid.New())
 	if !errors.Is(err, ErrEnqueueFailed) {
@@ -123,7 +192,7 @@ func TestService_CreateRequest_EnqueueFailure_MarksFailed(t *testing.T) {
 func TestService_GetRequest_Success_PassesUserID(t *testing.T) {
 	id := uuid.New()
 	repo := &fakeRepository{getResult: RequestView{Request: Request{ID: id, Status: StatusProcessing}}}
-	svc := NewService(repo, &fakeQueue{})
+	svc := NewService(repo, &fakeQueue{}, enoughFavorites(), 5)
 
 	userID := uuid.New()
 	view, err := svc.GetRequest(context.Background(), userID, id)
@@ -139,7 +208,7 @@ func TestService_GetRequest_Success_PassesUserID(t *testing.T) {
 }
 
 func TestService_GetRequest_NotFound(t *testing.T) {
-	svc := NewService(&fakeRepository{getErr: ErrNotFound}, &fakeQueue{})
+	svc := NewService(&fakeRepository{getErr: ErrNotFound}, &fakeQueue{}, enoughFavorites(), 5)
 
 	if _, err := svc.GetRequest(context.Background(), uuid.New(), uuid.New()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("se esperaba ErrNotFound, fue %v", err)
@@ -151,7 +220,7 @@ func TestService_GetRequest_Completed_WithRecommendation(t *testing.T) {
 		Request:        Request{ID: uuid.New(), Status: StatusCompleted},
 		Recommendation: &Recommendation{TMDBMovieID: 603, Title: "The Matrix", Reasoning: "x"},
 	}
-	svc := NewService(&fakeRepository{getResult: view}, &fakeQueue{})
+	svc := NewService(&fakeRepository{getResult: view}, &fakeQueue{}, enoughFavorites(), 5)
 
 	got, err := svc.GetRequest(context.Background(), uuid.New(), view.ID)
 	if err != nil || got.Recommendation == nil || got.Recommendation.TMDBMovieID != 603 {
@@ -163,7 +232,7 @@ func TestService_GetRequest_Completed_WithRecommendation(t *testing.T) {
 func TestService_GetRequest_CompletedWithoutRecommendation_IsInconsistent(t *testing.T) {
 	id := uuid.New()
 	repo := &fakeRepository{getResult: RequestView{Request: Request{ID: id, Status: StatusCompleted}}}
-	svc := NewService(repo, &fakeQueue{})
+	svc := NewService(repo, &fakeQueue{}, enoughFavorites(), 5)
 	logs := captureLogs(t)
 
 	got, err := svc.GetRequest(context.Background(), uuid.New(), id)
@@ -186,7 +255,7 @@ func TestService_GetRequest_NonCompletedWithoutRecommendation_IsNormal(t *testin
 			repo := &fakeRepository{getResult: RequestView{Request: Request{ID: uuid.New(), Status: status}}}
 			logs := captureLogs(t)
 
-			if _, err := NewService(repo, &fakeQueue{}).GetRequest(context.Background(), uuid.New(), uuid.New()); err != nil {
+			if _, err := NewService(repo, &fakeQueue{}, enoughFavorites(), 5).GetRequest(context.Background(), uuid.New(), uuid.New()); err != nil {
 				t.Fatalf("error inesperado: %v", err)
 			}
 			if strings.Contains(logs.String(), "inconsistencia") {
@@ -200,7 +269,7 @@ func TestService_ListRequests_PassesUserIDAndFixedLimit(t *testing.T) {
 	repo := &fakeRepository{}
 	userID := uuid.New()
 
-	if _, err := NewService(repo, &fakeQueue{}).ListRequests(context.Background(), userID); err != nil {
+	if _, err := NewService(repo, &fakeQueue{}, enoughFavorites(), 5).ListRequests(context.Background(), userID); err != nil {
 		t.Fatalf("error inesperado: %v", err)
 	}
 	if repo.listCalledUserID != userID {
@@ -213,7 +282,7 @@ func TestService_ListRequests_PassesUserIDAndFixedLimit(t *testing.T) {
 
 func TestService_ListRequests_RepositoryError(t *testing.T) {
 	dbErr := errors.New("postgres caído")
-	_, err := NewService(&fakeRepository{listErr: dbErr}, &fakeQueue{}).ListRequests(context.Background(), uuid.New())
+	_, err := NewService(&fakeRepository{listErr: dbErr}, &fakeQueue{}, enoughFavorites(), 5).ListRequests(context.Background(), uuid.New())
 
 	if !errors.Is(err, dbErr) {
 		t.Fatalf("el error del repositorio debe propagarse: %v", err)
@@ -229,7 +298,7 @@ func TestService_ListRequests_InconsistentItem_KeptAndLogged(t *testing.T) {
 	repo := &fakeRepository{listResult: []RequestView{good, broken, pending}}
 	logs := captureLogs(t)
 
-	got, err := NewService(repo, &fakeQueue{}).ListRequests(context.Background(), uuid.New())
+	got, err := NewService(repo, &fakeQueue{}, enoughFavorites(), 5).ListRequests(context.Background(), uuid.New())
 
 	if err != nil {
 		t.Fatalf("una inconsistencia aislada no debe fallar la colección: %v", err)

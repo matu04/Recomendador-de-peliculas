@@ -12,6 +12,7 @@ import (
 type moviesService interface {
 	Popular(ctx context.Context, page int) (PagedResult, error)
 	Search(ctx context.Context, query string, page int) (PagedResult, error)
+	Genres(ctx context.Context, language string) ([]Genre, error)
 }
 
 type errorResponse struct {
@@ -66,6 +67,34 @@ func parsePage(w http.ResponseWriter, r *http.Request) (page int, ok bool) {
 		return 0, false
 	}
 	return page, true
+}
+
+type genresResponse struct {
+	Genres []Genre `json:"genres"`
+}
+
+// GenresHandler devuelve los géneros de películas. ?language=es|en (por defecto es).
+func GenresHandler(svc moviesService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		genres, err := svc.Genres(r.Context(), r.URL.Query().Get("language"))
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrInvalidLanguage):
+				writeJSON(w, http.StatusBadRequest, errorResponse{Error: "parámetro language inválido"})
+			case errors.Is(err, ErrUpstream):
+				log.Printf("error consultando TMDB: %v", err)
+				writeJSON(w, http.StatusBadGateway, errorResponse{Error: "error consultando el catálogo de películas"})
+			default:
+				log.Printf("error inesperado en movies: %v", err)
+				writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "error interno"})
+			}
+			return
+		}
+		if genres == nil {
+			genres = []Genre{}
+		}
+		writeJSON(w, http.StatusOK, genresResponse{Genres: genres})
+	}
 }
 
 func writeMoviesResult(w http.ResponseWriter, result PagedResult, err error) {

@@ -41,12 +41,19 @@ Implementado y verificado hasta el momento:
   `GET /api/v1/recommendations/{request_id}` están protegidos con JWT y
   aislados por usuario. Ver la sección **Recomendaciones** más abajo.
 
+- Perfil propio y onboarding: `GET /api/v1/me` y
+  `GET/PUT /api/v1/me/preferences` (géneros preferidos, géneros a evitar y
+  descripción opcional de gustos), más `GET /api/v1/movies/genres`. Se exige
+  un mínimo de 5 películas favoritas para solicitar una recomendación. Ver
+  **Perfil y preferencias** más abajo.
 - Frontend Flutter Web (`frontend/`): registro, login, sesión persistente,
-  cierre de sesión, cambio de idioma (español/inglés) y las dos pestañas
-  principales (Inicio y Mi perfil) como base. Ver **Frontend** más abajo.
+  cierre de sesión, cambio de idioma (español/inglés), onboarding en dos pasos
+  (gustos y películas favoritas, retomable) y las dos pestañas principales
+  (Inicio y Mi perfil). Ver **Frontend** más abajo.
 
-Todavía no están en la interfaz: onboarding, solicitud y resultado de
-recomendaciones, fichas de películas, vistas y puntuaciones.
+Todavía no están en la interfaz: la solicitud y el resultado de
+recomendaciones, las fichas de películas, las vistas y puntuaciones, el
+feedback y el historial.
 
 ## Requisitos
 
@@ -170,11 +177,23 @@ curl "http://localhost:8080/api/v1/movies/search?q=matrix" \
 Ambos aceptan `?page=` (por defecto `1`, rango válido `1`-`500`).
 Devuelven `200 OK` con `{"page":...,"total_pages":...,"total_results":...,"results":[{"id":...,"title":"...","poster_path":"...","overview":"...","release_date":"..."}]}`.
 
+Los géneros de películas, para el onboarding:
+
+```bash
+curl "http://localhost:8080/api/v1/movies/genres?language=es" \
+  -H "Authorization: Bearer <jwt>"
+```
+
+`language` es `es` (por defecto) o `en`. Devuelve
+`{"genres":[{"id":28,"name":"Acción"}, ...]}` con los IDs de TMDB. La API
+guarda la lista en memoria 24 horas por idioma y, si TMDB falla al
+renovarla, sirve la copia anterior.
+
 Respuestas de error:
 
 - `401 Unauthorized` si falta el JWT o es inválido.
 - `400 Bad Request` si `page` no es numérico o está fuera de `1`-`500`,
-  o si `search` no recibe `q`.
+  si `search` no recibe `q`, o si `language` no es `es` ni `en`.
 - `502 Bad Gateway` si TMDB no responde correctamente (timeout, error de
   red o respuesta no exitosa); el detalle no se expone al cliente.
 
@@ -213,6 +232,39 @@ Respuestas de error:
 - `400 Bad Request` si `tmdb_movie_id` no es un entero positivo, o si
   (en `PUT`) `title` falta o queda vacío tras quitar espacios.
 
+## Perfil y preferencias
+
+Todo cuelga de `/me`: el usuario sale siempre del token y no existe ningún
+endpoint para consultar datos de otros usuarios. Las preferencias son
+privadas.
+
+```bash
+curl http://localhost:8080/api/v1/me -H "Authorization: Bearer <jwt>"
+
+curl http://localhost:8080/api/v1/me/preferences -H "Authorization: Bearer <jwt>"
+
+curl -X PUT http://localhost:8080/api/v1/me/preferences \
+  -H "Authorization: Bearer <jwt>" -H "Content-Type: application/json" \
+  -d '{"favorite_genre_ids":[878,28],"avoided_genre_ids":[27],"taste_description":"Ciencia ficción con giros"}'
+```
+
+- `GET /me` devuelve `{"id","username","favorites_count","min_favorites",
+  "has_preferences","can_request_recommendation","onboarding_completed"}`.
+  Lo calcula el servidor: `can_request_recommendation` es verdadero con al
+  menos `min_favorites` (5) películas favoritas, y `onboarding_completed`
+  exige además preferencias guardadas.
+- `GET /me/preferences` devuelve `favorite_genre_ids`, `avoided_genre_ids`,
+  `taste_description` y `configured` (falso si nunca se guardaron; las
+  listas vienen vacías).
+- `PUT /me/preferences` reemplaza todo por completo (los campos ausentes
+  equivalen a vacío). Validaciones: IDs de género positivos y sin
+  repetir, hasta 20 por lista, un género no puede estar en ambas listas,
+  descripción de hasta 500 caracteres sin caracteres de control (se
+  permiten saltos de línea) y sin campos desconocidos. Un rechazo es
+  `400 Bad Request`. La base repite las restricciones como `CHECK`.
+  Los IDs no se validan contra la lista de TMDB.
+- `401 Unauthorized` sin JWT válido, o si el usuario del token ya no existe.
+
 ## Recomendaciones
 
 `API → PostgreSQL → Redis → worker → Groq → TMDB → PostgreSQL`. El
@@ -230,7 +282,10 @@ curl http://localhost:8080/api/v1/recommendations \
   -H "Authorization: Bearer <jwt>"
 ```
 
-`POST` no recibe body. Responde `202 Accepted` con
+`POST` no recibe body. Exige al menos 5 películas favoritas: con menos
+responde `422 Unprocessable Entity` con
+`{"error":"...","code":"not_enough_favorites","required":5,"current":3}` y no
+crea ni encola nada. Con las favoritas necesarias responde `202 Accepted` con
 `{"request_id":"...","status":"PENDING"}`. Si el encolado en Redis falla,
 la solicitud queda persistida como `FAILED` (con el motivo en
 `last_error`) y la API responde `503 Service Unavailable` incluyendo el
@@ -468,6 +523,16 @@ con TMDB ni con Groq, y no contiene claves.
   backend. La URL base es `/api/v1`; para apuntar a otra API en pruebas
   locales, `--dart-define=API_BASE_URL=http://host:puerto/api/v1` (esa API
   tendría que permitir CORS, que hoy no está implementado).
+- **Onboarding:** tras el login, `GET /me` decide el destino. Si faltan las
+  preferencias o hay menos de 5 favoritas, se abre el onboarding en el
+  primer paso pendiente: (1) géneros preferidos y a evitar más una
+  descripción opcional, (2) búsqueda en el catálogo y selección de
+  favoritas con un contador. Todo se guarda en el backend al avanzar, así
+  que se puede retomar desde cualquier dispositivo. "Explorar la app por
+  ahora" lleva a Inicio sin completarlo (solo en esa sesión de la app): allí
+  las recomendaciones quedan bloqueadas hasta llegar a 5 favoritas. Las
+  películas se listan sin póster; cargarlos desde el CDN de TMDB queda
+  pendiente de decisión.
 - **Idiomas:** español (por defecto) e inglés, con cadenas en
   `frontend/lib/l10n/*.arb`. Las clases de localización se generan solas
   con `flutter pub get` y no se versionan.
