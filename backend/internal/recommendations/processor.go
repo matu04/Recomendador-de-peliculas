@@ -79,12 +79,12 @@ type genreNamer interface {
 	Genres(ctx context.Context, language string) ([]movies.Genre, error)
 }
 
-// genreNamesLanguage: los nombres de los géneros van al prompt siempre en
-// inglés, sin importar el idioma de la interfaz.
-const genreNamesLanguage = "en"
+// Los nombres de los géneros van al prompt en el idioma de la solicitud (es o en),
+// el mismo en que la API los pide a TMDB para la interfaz: así API y worker
+// comparten la misma entrada de la caché de géneros y no duplican la consulta.
 
 type suggestionResolver interface {
-	Resolve(ctx context.Context, suggestion Suggestion, liked []likes.Like) (Recommendation, error)
+	Resolve(ctx context.Context, suggestion Suggestion, liked []likes.Like, avoidedGenreIDs []int) (Recommendation, error)
 }
 
 // rateLimiter limita únicamente las llamadas a Groq (no las de TMDB).
@@ -213,6 +213,9 @@ func (p *Processor) processOne(ctx context.Context) error {
 // ejecutan; un fallo retryable en el cuarto pasa a FAILED sin quinta vuelta.
 // Un intento interrumpido (crash, shutdown) cuenta como intento.
 func (p *Processor) process(ctx context.Context, id uuid.UUID) (ack bool, err error) {
+	// Títulos ya descartados en ESTA solicitud (viven solo en memoria, mientras dura
+	// el procesamiento): el próximo intento le pide al modelo no repetirlos.
+	var rejected []string
 	for {
 		req, claimed, err := p.repo.ClaimForProcessing(ctx, id, p.maxAttempts, msgExhausted)
 		if err != nil {
@@ -248,7 +251,7 @@ func (p *Processor) process(ctx context.Context, id uuid.UUID) (ack bool, err er
 			return p.infraFailure(ctx, id, err)
 		}
 
-		rec, failure := p.generate(ctx, req, liked, prefs)
+		rec, failure := p.generate(ctx, req, liked, prefs, rejected)
 		if failure == nil {
 			return p.complete(ctx, req, rec)
 		}
@@ -259,6 +262,9 @@ func (p *Processor) process(ctx context.Context, id uuid.UUID) (ack bool, err er
 			return false, ctx.Err()
 		}
 		failure.log(id, req.Attempts)
+		if failure.rejectedTitle != "" && len(rejected) < maxRejectedInPrompt {
+			rejected = append(rejected, failure.rejectedTitle)
+		}
 
 		switch {
 		case failure.noLikes:
@@ -302,8 +308,8 @@ func (p *Processor) process(ctx context.Context, id uuid.UUID) (ack bool, err er
 // generate ejecuta los pasos externos de un intento: espera turno del rate
 // limiter, pide una Suggestion a Groq y la resuelve contra TMDB. El limiter
 // va ANTES de Groq y no se aplica a TMDB.
-func (p *Processor) generate(ctx context.Context, req Request, liked []likes.Like, prefs profile.Preferences) (Recommendation, *attemptFailure) {
-	input, err := p.suggestionInput(ctx, req, liked, prefs)
+func (p *Processor) generate(ctx context.Context, req Request, liked []likes.Like, prefs profile.Preferences, rejected []string) (Recommendation, *attemptFailure) {
+	input, err := p.suggestionInput(ctx, req, liked, prefs, rejected)
 	if err != nil {
 		return Recommendation{}, classifyAttemptError(err)
 	}
@@ -314,9 +320,13 @@ func (p *Processor) generate(ctx context.Context, req Request, liked []likes.Lik
 	if err != nil {
 		return Recommendation{}, classifyAttemptError(err)
 	}
-	rec, err := p.resolver.Resolve(ctx, suggestion, liked)
+	rec, err := p.resolver.Resolve(ctx, suggestion, liked, prefs.AvoidedGenreIDs)
 	if err != nil {
-		return Recommendation{}, classifyAttemptError(err)
+		failure := classifyAttemptError(err)
+		if failure.category == categoryUnusableSuggestion || failure.category == categoryAvoidedGenre {
+			failure.rejectedTitle = suggestion.Title
+		}
+		return Recommendation{}, failure
 	}
 	return rec, nil
 }
@@ -325,13 +335,13 @@ func (p *Processor) generate(ctx context.Context, req Request, liked []likes.Lik
 // (con los géneros ya traducidos a nombres) y los parámetros de esta solicitud.
 // La lista de géneros sale de la caché en memoria; si TMDB falla al pedirla, el
 // error es temporal (movies.ErrUpstream) y el intento se reintenta.
-func (p *Processor) suggestionInput(ctx context.Context, req Request, liked []likes.Like, prefs profile.Preferences) (SuggestionInput, error) {
-	input := SuggestionInput{Liked: liked, TasteDescription: prefs.TasteDescription, Params: req.Params}
+func (p *Processor) suggestionInput(ctx context.Context, req Request, liked []likes.Like, prefs profile.Preferences, rejected []string) (SuggestionInput, error) {
+	input := SuggestionInput{Liked: liked, TasteDescription: prefs.TasteDescription, Params: req.Params, Rejected: rejected}
 	if len(prefs.FavoriteGenreIDs) == 0 && len(prefs.AvoidedGenreIDs) == 0 {
 		return input, nil
 	}
 
-	genres, err := p.genres.Genres(ctx, genreNamesLanguage)
+	genres, err := p.genres.Genres(ctx, req.Params.Locale) // "" usa el idioma por defecto
 	if err != nil {
 		return SuggestionInput{}, err
 	}
@@ -412,11 +422,20 @@ func retryBackoff(attempt int) time.Duration {
 	return min(d, retryBackoffMax)
 }
 
+// Categorías de fallo de una sugerencia (aptas para logs).
+const (
+	categoryUnusableSuggestion = "sugerencia inutilizable"
+	categoryAvoidedGenre       = "película de un género a evitar o sin géneros verificables"
+)
+
 // attemptFailure describe por qué falló un intento y cómo reaccionar.
 type attemptFailure struct {
 	retryable  bool
 	noLikes    bool
 	retryAfter time.Duration
+	// rejectedTitle es el título sugerido que no sirvió (si lo hay); se le pide al
+	// modelo no repetirlo en el siguiente intento.
+	rejectedTitle string
 	// category es una descripción genérica y segura del fallo, apta para logs.
 	category string
 	cause    error
@@ -425,7 +444,8 @@ type attemptFailure struct {
 // classifyAttemptError traduce un error de Groq, del resolver o del limiter
 // a la reacción del Processor:
 //
-//	A) La Suggestion no sirve (salida inválida, no resuelta, ya likeada):
+//	A) La Suggestion no sirve (salida inválida, no resuelta, ya likeada, de un
+//	   género a evitar):
 //	   retryable, el próximo intento pide una NUEVA Suggestion.
 //	B) Fallo temporal externo (Groq 429/498/5xx/red, TMDB temporal): retryable.
 //	C) Fallo definitivo (Groq 4xx, TMDB permanente) o desconocido: FAILED.
@@ -443,8 +463,10 @@ func classifyAttemptError(err error) *attemptFailure {
 			category = "error temporal del proveedor de IA"
 		}
 		return &attemptFailure{retryable: providerErr.Retryable, retryAfter: providerErr.RetryAfter, category: category, cause: err}
+	case errors.Is(err, ErrAvoidedGenre), errors.Is(err, ErrGenresUnverifiable):
+		return &attemptFailure{retryable: true, category: categoryAvoidedGenre, cause: err}
 	case errors.Is(err, ErrMovieNotResolved), errors.Is(err, ErrAlreadyLiked):
-		return &attemptFailure{retryable: true, category: "sugerencia inutilizable", cause: err}
+		return &attemptFailure{retryable: true, category: categoryUnusableSuggestion, cause: err}
 	case errors.Is(err, movies.ErrUpstreamPermanent):
 		return &attemptFailure{category: "error definitivo de TMDB", cause: err}
 	case errors.Is(err, movies.ErrUpstream):

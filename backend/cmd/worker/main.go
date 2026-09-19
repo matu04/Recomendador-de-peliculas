@@ -72,7 +72,7 @@ func main() {
 		Queue:       recommendations.NewRedisQueue(rdb),
 		Likes:       likes.NewRepository(pool),
 		Preferences: profile.NewRepository(pool),
-		Genres:      movies.NewService(tmdb),
+		Genres:      movies.NewService(tmdb).WithGenreCache(movies.NewRedisGenreCache(rdb)),
 		Suggester:   groq,
 		Resolver:    recommendations.NewResolver(tmdb),
 		Limiter:     limiter,

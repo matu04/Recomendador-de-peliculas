@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"backend/internal/likes"
@@ -32,6 +31,12 @@ func candidate(id int, title, releaseDate string) movies.SearchCandidate {
 	return movies.SearchCandidate{ID: id, Title: title, OriginalTitle: title, ReleaseDate: releaseDate}
 }
 
+func candidateWithGenres(id int, title, releaseDate string, genres ...int) movies.SearchCandidate {
+	c := candidate(id, title, releaseDate)
+	c.GenreIDs = genres
+	return c
+}
+
 func likeIDs(ids ...int) []likes.Like {
 	result := make([]likes.Like, 0, len(ids))
 	for _, id := range ids {
@@ -42,7 +47,7 @@ func likeIDs(ids ...int) []likes.Like {
 
 func resolve(t *testing.T, candidates []movies.SearchCandidate, s Suggestion, liked []likes.Like) (Recommendation, error) {
 	t.Helper()
-	return NewResolver(&fakeSearcher{candidates: candidates}).Resolve(context.Background(), s, liked)
+	return NewResolver(&fakeSearcher{candidates: candidates}).Resolve(context.Background(), s, liked, nil)
 }
 
 func suggestionOf(title string, year int) Suggestion {
@@ -70,7 +75,7 @@ func TestResolver_Resolve_UnambiguousMatch(t *testing.T) {
 func TestResolver_Resolve_SendsTrimmedTitleToTMDB(t *testing.T) {
 	searcher := &fakeSearcher{candidates: []movies.SearchCandidate{candidate(78, "Blade Runner", "1982-06-25")}}
 
-	_, err := NewResolver(searcher).Resolve(context.Background(), suggestionOf("  Blade Runner ", 1982), nil)
+	_, err := NewResolver(searcher).Resolve(context.Background(), suggestionOf("  Blade Runner ", 1982), nil, nil)
 	if err != nil {
 		t.Fatalf("error inesperado: %v", err)
 	}
@@ -135,7 +140,7 @@ func TestResolver_Resolve_NoResults(t *testing.T) {
 func TestResolver_Resolve_EmptyTitle_DoesNotCallTMDB(t *testing.T) {
 	for _, title := range []string{"", "   ", "!!!"} {
 		searcher := &fakeSearcher{}
-		_, err := NewResolver(searcher).Resolve(context.Background(), suggestionOf(title, 1999), nil)
+		_, err := NewResolver(searcher).Resolve(context.Background(), suggestionOf(title, 1999), nil, nil)
 		if !errors.Is(err, ErrMovieNotResolved) {
 			t.Errorf("título %q: se esperaba ErrMovieNotResolved, fue %v", title, err)
 		}
@@ -329,36 +334,6 @@ func TestResolver_Resolve_SimilarButDifferentTitleIsNotAccepted(t *testing.T) {
 	}
 }
 
-// Ambigüedad: si a la menor distancia de año quedan dos o más IDs distintos,
-// la identidad es incierta y se rechaza. No se desempata por popularidad, por
-// ID ni por el orden de los resultados de TMDB.
-func TestResolver_Resolve_TieAtDistanceZero_DifferentIDs_IsRejected(t *testing.T) {
-	a := candidate(30, "Mother", "2009-05-28")
-	b := candidate(20, "Mother", "2009-06-01")
-
-	permutations([]movies.SearchCandidate{a, b}, func(order []movies.SearchCandidate) {
-		got, err := resolve(t, order, suggestionOf("Mother", 2009), nil)
-		if !errors.Is(err, ErrMovieNotResolved) {
-			t.Fatalf("orden %v: se esperaba ErrMovieNotResolved, fue %+v (err %v)", ids(order), got, err)
-		}
-		if got != (Recommendation{}) {
-			t.Fatalf("ante ambigüedad no debe devolverse una Recommendation: %+v", got)
-		}
-	})
-}
-
-func TestResolver_Resolve_TieAtDistanceOne_DifferentIDs_IsRejected(t *testing.T) {
-	before := candidate(1, "Mother", "2009-05-28")
-	after := candidate(2, "Mother", "2011-05-28")
-
-	// Sugerido 2010: ninguno es exacto y ambos están a distancia 1.
-	permutations([]movies.SearchCandidate{before, after}, func(order []movies.SearchCandidate) {
-		if _, err := resolve(t, order, suggestionOf("Mother", 2010), nil); !errors.Is(err, ErrMovieNotResolved) {
-			t.Fatalf("orden %v: un empate a distancia 1 debe rechazarse, fue %v", ids(order), err)
-		}
-	})
-}
-
 // El único candidato a distancia 0 gana frente a candidatos a distancia 1, sin
 // importar cuántos sean ni el orden.
 func TestResolver_Resolve_UniqueDistanceZeroBeatsNeighbors(t *testing.T) {
@@ -407,61 +382,11 @@ func TestResolver_Resolve_DuplicateID_IsNotAmbiguous(t *testing.T) {
 	}
 }
 
-// Un ID duplicado más un ID distinto a la misma distancia sí es ambiguo.
-func TestResolver_Resolve_DuplicateIDPlusDifferentID_IsAmbiguous(t *testing.T) {
-	a1 := candidate(10, "Mother", "2009-05-28")
-	a2 := candidate(10, "Mother", "2009-05-28")
-	b := candidate(20, "Mother", "2009-06-01")
-
-	_, err := resolve(t, []movies.SearchCandidate{a1, b, a2}, suggestionOf("Mother", 2009), nil)
-	if !errors.Is(err, ErrMovieNotResolved) {
-		t.Fatalf("dos IDs distintos a la misma distancia son ambiguos: %v", err)
-	}
-}
-
-// El error de ambigüedad envuelve ErrMovieNotResolved e informa solo el
-// número de candidatos, sin volcar datos de TMDB.
-func TestResolver_Resolve_AmbiguityError_WrapsNotResolvedWithCount(t *testing.T) {
-	candidates := []movies.SearchCandidate{
-		candidate(1, "Mother", "2009-01-01"),
-		candidate(2, "Mother", "2009-02-01"),
-		candidate(3, "Mother", "2009-03-01"),
-	}
-
-	_, err := resolve(t, candidates, suggestionOf("Mother", 2009), nil)
-	if !errors.Is(err, ErrMovieNotResolved) {
-		t.Fatalf("se esperaba ErrMovieNotResolved, fue %v", err)
-	}
-	if errors.Is(err, ErrAlreadyLiked) {
-		t.Fatal("la ambigüedad no es 'ya likeada'")
-	}
-	if !strings.Contains(err.Error(), "3 candidatos") {
-		t.Errorf("el error debe informar el número de candidatos: %q", err.Error())
-	}
-	for _, leaked := range []string{"Mother", "2009-", "poster"} {
-		if strings.Contains(err.Error(), leaked) {
-			t.Errorf("el error no debe incluir datos de los candidatos (%q): %q", leaked, err.Error())
-		}
-	}
-}
-
-// Con ambigüedad no se llega a comparar likes: aunque uno de los candidatos
-// esté likeado, la identidad es incierta y el error es ErrMovieNotResolved.
-func TestResolver_Resolve_AmbiguityIsDecidedBeforeLikes(t *testing.T) {
-	a := candidate(1, "Mother", "2009-01-01")
-	b := candidate(2, "Mother", "2009-02-01")
-
-	_, err := resolve(t, []movies.SearchCandidate{a, b}, suggestionOf("Mother", 2009), likeIDs(1))
-	if !errors.Is(err, ErrMovieNotResolved) || errors.Is(err, ErrAlreadyLiked) {
-		t.Fatalf("se esperaba ErrMovieNotResolved (no ErrAlreadyLiked), fue %v", err)
-	}
-}
-
 func TestResolver_Resolve_TMDBErrors_AreDistinguishable(t *testing.T) {
 	temporary := fmt.Errorf("%w: status 503", movies.ErrUpstream)
 	permanent := fmt.Errorf("%w: status 401: %w", movies.ErrUpstream, movies.ErrUpstreamPermanent)
 
-	_, err := NewResolver(&fakeSearcher{err: temporary}).Resolve(context.Background(), suggestionOf("Fight Club", 1999), nil)
+	_, err := NewResolver(&fakeSearcher{err: temporary}).Resolve(context.Background(), suggestionOf("Fight Club", 1999), nil, nil)
 	if !errors.Is(err, movies.ErrUpstream) || errors.Is(err, movies.ErrUpstreamPermanent) {
 		t.Errorf("error temporal: debe ser ErrUpstream y no permanente, fue %v", err)
 	}
@@ -469,7 +394,7 @@ func TestResolver_Resolve_TMDBErrors_AreDistinguishable(t *testing.T) {
 		t.Errorf("un fallo de TMDB no es 'no resuelta' ni 'ya likeada': %v", err)
 	}
 
-	_, err = NewResolver(&fakeSearcher{err: permanent}).Resolve(context.Background(), suggestionOf("Fight Club", 1999), nil)
+	_, err = NewResolver(&fakeSearcher{err: permanent}).Resolve(context.Background(), suggestionOf("Fight Club", 1999), nil, nil)
 	if !errors.Is(err, movies.ErrUpstream) || !errors.Is(err, movies.ErrUpstreamPermanent) {
 		t.Errorf("error definitivo: debe ser ErrUpstream y ErrUpstreamPermanent, fue %v", err)
 	}
@@ -482,7 +407,7 @@ func TestResolver_Resolve_CallerContextDone_PropagatesContextError(t *testing.T)
 	cancel()
 	searcher := &fakeSearcher{err: fmt.Errorf("%w: context canceled", movies.ErrUpstream)}
 
-	_, err := NewResolver(searcher).Resolve(ctx, suggestionOf("Fight Club", 1999), nil)
+	_, err := NewResolver(searcher).Resolve(ctx, suggestionOf("Fight Club", 1999), nil, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("se esperaba context.Canceled, fue %v", err)
 	}
@@ -533,4 +458,103 @@ func permutations(items []movies.SearchCandidate, fn func([]movies.SearchCandida
 		}
 	}
 	rec(0, slices.Clone(items))
+}
+
+// ---- géneros a evitar ----
+
+const (
+	genreAction = 28
+	genreHorror = 27
+	genreSciFi  = 878
+	genreDrama  = 18
+)
+
+func resolveWithAvoided(t *testing.T, candidates []movies.SearchCandidate, liked []likes.Like, avoided ...int) (Recommendation, error, *fakeSearcher) {
+	t.Helper()
+	searcher := &fakeSearcher{candidates: candidates}
+	rec, err := NewResolver(searcher).Resolve(context.Background(), Suggestion{Title: "Alien", ReleaseYear: 1979, Reasoning: "motivo"}, liked, avoided)
+	return rec, err, searcher
+}
+
+func TestResolver_AvoidedGenre_PermittedMovieIsAccepted(t *testing.T) {
+	cands := []movies.SearchCandidate{candidateWithGenres(348, "Alien", "1979-05-25", genreSciFi, genreHorror)}
+
+	rec, err, _ := resolveWithAvoided(t, cands, nil, genreDrama, genreAction)
+
+	if err != nil || rec.TMDBMovieID != 348 {
+		t.Fatalf("sin géneros en común debe aceptarse: %+v, %v", rec, err)
+	}
+}
+
+func TestResolver_AvoidedGenre_MovieWithAnAvoidedGenreIsRejected(t *testing.T) {
+	cands := []movies.SearchCandidate{candidateWithGenres(348, "Alien", "1979-05-25", genreSciFi, genreHorror)}
+
+	rec, err, _ := resolveWithAvoided(t, cands, nil, genreHorror)
+
+	if !errors.Is(err, ErrAvoidedGenre) || rec != (Recommendation{}) {
+		t.Fatalf("se esperaba ErrAvoidedGenre sin recomendación, fue %+v, %v", rec, err)
+	}
+}
+
+func TestResolver_AvoidedGenre_AnySingleMatchAmongSeveralRejects(t *testing.T) {
+	cands := []movies.SearchCandidate{candidateWithGenres(348, "Alien", "1979-05-25", genreDrama, genreSciFi, genreHorror)}
+
+	_, err, _ := resolveWithAvoided(t, cands, nil, genreAction, genreHorror, 99)
+
+	if !errors.Is(err, ErrAvoidedGenre) {
+		t.Fatalf("un solo género en común alcanza para rechazar: %v", err)
+	}
+}
+
+func TestResolver_AvoidedGenre_NoAvoidedGenresMeansNoRestriction(t *testing.T) {
+	cands := []movies.SearchCandidate{candidateWithGenres(348, "Alien", "1979-05-25", genreHorror)}
+
+	for name, avoided := range map[string][]int{"nil": nil, "vacía": {}} {
+		if _, err, _ := resolveWithAvoided(t, cands, nil, avoided...); err != nil {
+			t.Errorf("%s: sin géneros a evitar no debe rechazarse: %v", name, err)
+		}
+	}
+}
+
+// El género se evalúa sobre la película ya elegida, no sobre otros candidatos de
+// la búsqueda: un homónimo de otro año con un género a evitar no la descarta.
+func TestResolver_AvoidedGenre_OnlyTheResolvedCandidateCounts(t *testing.T) {
+	cands := []movies.SearchCandidate{
+		candidateWithGenres(348, "Alien", "1979-05-25", genreSciFi),
+		candidateWithGenres(999, "Alien", "2012-01-01", genreHorror), // fuera de tolerancia de año
+	}
+
+	rec, err, _ := resolveWithAvoided(t, cands, nil, genreHorror)
+
+	if err != nil || rec.TMDBMovieID != 348 {
+		t.Fatalf("debe evaluarse solo la película resuelta: %+v, %v", rec, err)
+	}
+}
+
+func TestResolver_AvoidedGenre_DoesNotCallTMDBAgain(t *testing.T) {
+	cands := []movies.SearchCandidate{candidateWithGenres(348, "Alien", "1979-05-25", genreHorror)}
+
+	_, _, searcher := resolveWithAvoided(t, cands, nil, genreHorror)
+
+	if len(searcher.queries) != 1 {
+		t.Fatalf("la validación usa los metadatos de la búsqueda: se esperaba 1 consulta, hubo %d", len(searcher.queries))
+	}
+}
+
+func TestResolver_AvoidedGenre_AlreadyLikedIsReportedFirst(t *testing.T) {
+	cands := []movies.SearchCandidate{candidateWithGenres(348, "Alien", "1979-05-25", genreHorror)}
+
+	_, err, _ := resolveWithAvoided(t, cands, likeIDs(348), genreHorror)
+
+	if !errors.Is(err, ErrAlreadyLiked) {
+		t.Fatalf("se esperaba ErrAlreadyLiked antes que el género: %v", err)
+	}
+}
+
+func TestClassifyAttemptError_AvoidedGenreIsARetryableUnusableSuggestion(t *testing.T) {
+	failure := classifyAttemptError(fmt.Errorf("resolviendo: %w", ErrAvoidedGenre))
+
+	if !failure.retryable || failure.category != categoryAvoidedGenre || failure.noLikes {
+		t.Fatalf("clasificación inesperada: %+v", failure)
+	}
 }

@@ -61,3 +61,52 @@ func TestTMDB_RequiresAuthorizationHeader(t *testing.T) {
 		t.Fatalf("sin Authorization se esperaba 401, fue %d", rec.Code)
 	}
 }
+
+func TestChat_TwinsAndNoGenreBehaviors(t *testing.T) {
+	_, twins := chat(t, newServer(), "", "1. \"Heat\"\nNota: #twins")
+	if !strings.Contains(twins, "Gemelas") {
+		t.Fatalf("#twins sugiere la película con dos fichas homónimas: %s", twins)
+	}
+	_, first := chat(t, newServer(), "", "1. \"Heat\"\nNota: #nogenre")
+	if !strings.Contains(first, "Sin Género") {
+		t.Fatalf("#nogenre sugiere la película sin géneros: %s", first)
+	}
+	_, retry := chat(t, newServer(), "", "1. \"Heat\"\nPelículas ya descartadas: \"Sin Género\"\nNota: #nogenre")
+	if strings.Contains(retry, "Sin Género") {
+		t.Fatalf("una vez descartada no se repite: %s", retry)
+	}
+}
+
+func TestSearch_ReportsVoteCountAndEmptyGenresForTheGenreLessFilm(t *testing.T) {
+	s := newServer()
+	req := httptest.NewRequest(http.MethodGet, "/3/search/movie?query=gemelas", nil)
+	req.Header.Set("Authorization", "Bearer x")
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, req)
+	if strings.Count(rec.Body.String(), `"title":"Gemelas"`) != 2 || !strings.Contains(rec.Body.String(), `"vote_count":30`) {
+		t.Fatalf("debe haber dos fichas homónimas con vote_count: %s", rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/3/search/movie?query=sin+g%C3%A9nero", nil)
+	req.Header.Set("Authorization", "Bearer x")
+	rec = httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `"genre_ids":[]`) {
+		t.Fatalf("la película sin géneros informa genre_ids vacío: %s", rec.Body.String())
+	}
+}
+
+func TestStats_CountsCallsPerEndpoint(t *testing.T) {
+	s := newServer()
+	for _, path := range []string{"/3/genre/movie/list?language=es", "/3/genre/movie/list?language=es", "/3/search/movie?query=x"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer x")
+		s.routes().ServeHTTP(httptest.NewRecorder(), req)
+	}
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/debug/stats", nil))
+
+	if !strings.Contains(rec.Body.String(), `"genres_es":2`) || !strings.Contains(rec.Body.String(), `"search":1`) {
+		t.Fatalf("contadores inesperados: %s", rec.Body.String())
+	}
+}

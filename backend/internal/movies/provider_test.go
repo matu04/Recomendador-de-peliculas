@@ -259,3 +259,24 @@ func TestPickTrailer(t *testing.T) {
 		}
 	}
 }
+
+func TestProvider_SearchCandidates_ParsesGenreIDs(t *testing.T) {
+	provider := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"results":[
+			{"id": 1, "title": "Con géneros", "original_title": "Con géneros", "release_date": "2000-01-01", "genre_ids": [27, 878]},
+			{"id": 2, "title": "Sin géneros", "original_title": "Sin géneros", "release_date": "2001-01-01"}
+		]}`))
+	})
+
+	candidates, err := provider.SearchCandidates(context.Background(), "x")
+
+	if err != nil || len(candidates) != 2 {
+		t.Fatalf("resultado inesperado: %+v, %v", candidates, err)
+	}
+	if len(candidates[0].GenreIDs) != 2 || candidates[0].GenreIDs[0] != 27 || candidates[0].GenreIDs[1] != 878 {
+		t.Errorf("deben leerse los genre_ids de TMDB: %v", candidates[0].GenreIDs)
+	}
+	if len(candidates[1].GenreIDs) != 0 {
+		t.Errorf("sin genre_ids queda vacío: %v", candidates[1].GenreIDs)
+	}
+}

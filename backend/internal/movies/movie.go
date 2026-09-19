@@ -30,6 +30,13 @@ type SearchCandidate struct {
 	OriginalTitle string
 	ReleaseDate   string
 	PosterPath    *string
+	// GenreIDs son los géneros que TMDB informa para la película en los resultados
+	// de búsqueda (vacío si no informa ninguno).
+	GenreIDs []int
+	// VoteCount es la cantidad de votos acumulados que TMDB informa (0 si no).
+	// Es un dato estable de cuánta información tiene la película, a diferencia de
+	// la popularidad, que cambia a diario.
+	VoteCount int
 }
 
 // Genre es un género de películas de TMDB, con su nombre en el idioma pedido.

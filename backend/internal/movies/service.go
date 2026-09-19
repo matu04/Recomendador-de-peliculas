@@ -13,9 +13,20 @@ const (
 	maxPage = 500
 )
 
-// genresCacheTTL: la lista de géneros casi nunca cambia; se pide a TMDB como
-// mucho una vez por día e idioma.
-const genresCacheTTL = 24 * time.Hour
+const (
+	// genresCacheTTL: la lista de géneros casi nunca cambia. Sin caché compartida
+	// (un solo proceso), se pide a TMDB como mucho una vez por día e idioma.
+	genresCacheTTL = 24 * time.Hour
+
+	// genresLocalTTLWithShared: con caché compartida, la copia en memoria es solo
+	// un atajo que se vuelve a llenar desde Redis (barato) cada hora; la fuente de
+	// verdad y la expiración de 24 h las lleva Redis.
+	genresLocalTTLWithShared = time.Hour
+
+	// genresLoadTimeout acota una renovación (independiente de la petición que la
+	// disparó, para que la cancelación de una no falle a las que esperan).
+	genresLoadTimeout = 20 * time.Second
+)
 
 var (
 	ErrInvalidPage     = errors.New("page inválido")
@@ -54,10 +65,38 @@ type Service struct {
 	now        func() time.Time
 	mu         sync.Mutex
 	genreCache map[string]cachedGenres
+
+	// Caché compartida entre procesos (opcional) y coordinación de renovaciones.
+	shared   GenreCache
+	inflight map[string]*genresCall // renovaciones en curso en ESTE proceso, por idioma
+	lockWait time.Duration
+	lockPoll time.Duration
+}
+
+// genresCall es una renovación en curso: quienes piden el mismo idioma mientras
+// tanto esperan su resultado en vez de llamar otra vez a TMDB (single-flight).
+type genresCall struct {
+	done   chan struct{}
+	genres []Genre
+	err    error
 }
 
 func NewService(provider movieProvider) *Service {
-	return &Service{provider: provider, now: time.Now, genreCache: make(map[string]cachedGenres)}
+	return &Service{
+		provider:   provider,
+		now:        time.Now,
+		genreCache: make(map[string]cachedGenres),
+		inflight:   make(map[string]*genresCall),
+		lockWait:   genresLockWait,
+		lockPoll:   genresLockPoll,
+	}
+}
+
+// WithGenreCache agrega la caché compartida entre procesos (la API y el worker la
+// usan sobre el mismo Redis). Sin ella, cada proceso cuida solo su memoria.
+func (s *Service) WithGenreCache(cache GenreCache) *Service {
+	s.shared = cache
+	return s
 }
 
 func (s *Service) Popular(ctx context.Context, page int) (PagedResult, error) {
@@ -82,8 +121,15 @@ func validPage(page int) bool {
 }
 
 // Genres devuelve los géneros de películas en el idioma pedido ("es" o "en";
-// vacío = español), con caché. Si TMDB falla al renovar y hay una copia vencida,
-// se sirve esa copia: los géneros casi no cambian y es mejor que un error.
+// vacío = español). Capas, de más barata a más cara:
+//
+//  1. memoria de este proceso;
+//  2. caché compartida en Redis (la comparten la API y el worker);
+//  3. TMDB, que se consulta una sola vez aunque lleguen muchas peticiones a la vez
+//     (dentro del proceso por single-flight y entre procesos con un permiso en Redis).
+//
+// Si Redis falla se registra y se sigue con TMDB. Si TMDB falla al renovar y hay
+// una copia vencida en memoria, se sirve esa copia: es mejor que un error.
 func (s *Service) Genres(ctx context.Context, language string) ([]Genre, error) {
 	if language == "" {
 		language = DefaultLanguage
@@ -100,7 +146,7 @@ func (s *Service) Genres(ctx context.Context, language string) ([]Genre, error) 
 		return cached.genres, nil
 	}
 
-	genres, err := s.provider.Genres(ctx, tmdbLanguage)
+	genres, err := s.refreshGenres(ctx, language, tmdbLanguage)
 	if err != nil {
 		if found {
 			log.Printf("no se pudo renovar la lista de géneros (%s), se usa la copia anterior: %v", language, err)
@@ -108,11 +154,121 @@ func (s *Service) Genres(ctx context.Context, language string) ([]Genre, error) 
 		}
 		return nil, err
 	}
+	return genres, nil
+}
+
+// refreshGenres deja pasar a UNA sola renovación por idioma a la vez; el resto
+// espera su resultado.
+func (s *Service) refreshGenres(ctx context.Context, language, tmdbLanguage string) ([]Genre, error) {
+	s.mu.Lock()
+	if call, running := s.inflight[language]; running {
+		s.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.genres, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &genresCall{done: make(chan struct{})}
+	s.inflight[language] = call
+	s.mu.Unlock()
+
+	// La renovación no depende de la petición que la disparó: si esa se cancela,
+	// las demás que esperan igual reciben la lista.
+	loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), genresLoadTimeout)
+	defer cancel()
+	call.genres, call.err = s.loadGenres(loadCtx, language, tmdbLanguage)
 
 	s.mu.Lock()
-	s.genreCache[language] = cachedGenres{genres: genres, expiresAt: s.now().Add(genresCacheTTL)}
+	delete(s.inflight, language)
 	s.mu.Unlock()
+	close(call.done)
+	return call.genres, call.err
+}
+
+// loadGenres busca la lista en la caché compartida y, si no está, la pide a TMDB
+// siendo el único proceso que lo hace (permiso en Redis).
+func (s *Service) loadGenres(ctx context.Context, language, tmdbLanguage string) ([]Genre, error) {
+	if s.shared != nil {
+		if genres, ok := s.sharedGet(ctx, language); ok {
+			return genres, nil
+		}
+
+		release, acquired, err := s.shared.Lock(ctx, language)
+		switch {
+		case err != nil:
+			log.Printf("caché de géneros: no se pudo pedir el permiso de renovación (%s), se sigue sin él: %v", language, err)
+		case acquired:
+			defer release()
+			// Otro proceso pudo dejar la lista mientras se pedía el permiso.
+			if genres, ok := s.sharedGet(ctx, language); ok {
+				return genres, nil
+			}
+		default:
+			// Otro proceso la está renovando: esperar su resultado en vez de duplicar la llamada.
+			if genres, ok := s.waitForShared(ctx, language); ok {
+				return genres, nil
+			}
+			log.Printf("caché de géneros: la renovación de otro proceso (%s) no apareció a tiempo, se consulta a TMDB", language)
+		}
+	}
+
+	genres, err := s.provider.Genres(ctx, tmdbLanguage)
+	if err != nil {
+		return nil, err
+	}
+	s.storeLocal(language, genres)
+	if s.shared != nil {
+		if err := s.shared.Set(ctx, language, genres); err != nil {
+			log.Printf("caché de géneros: no se pudo guardar en la caché compartida (%s): %v", language, err)
+		}
+	}
 	return genres, nil
+}
+
+// sharedGet lee la caché compartida; un error de Redis se registra y cuenta como ausente.
+func (s *Service) sharedGet(ctx context.Context, language string) ([]Genre, bool) {
+	genres, found, err := s.shared.Get(ctx, language)
+	if err != nil {
+		log.Printf("caché de géneros: Redis no respondió (%s), se sigue con TMDB: %v", language, err)
+		return nil, false
+	}
+	if !found {
+		return nil, false
+	}
+	s.storeLocal(language, genres)
+	return genres, true
+}
+
+// waitForShared espera hasta lockWait a que aparezca la lista en la caché compartida.
+func (s *Service) waitForShared(ctx context.Context, language string) ([]Genre, bool) {
+	deadline := time.NewTimer(s.lockWait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(s.lockPoll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, false
+		case <-deadline.C:
+			return nil, false
+		case <-ticker.C:
+			if genres, ok := s.sharedGet(ctx, language); ok {
+				return genres, true
+			}
+		}
+	}
+}
+
+func (s *Service) storeLocal(language string, genres []Genre) {
+	ttl := genresCacheTTL
+	if s.shared != nil {
+		ttl = genresLocalTTLWithShared
+	}
+	s.mu.Lock()
+	s.genreCache[language] = cachedGenres{genres: genres, expiresAt: s.now().Add(ttl)}
+	s.mu.Unlock()
 }
 
 // Detail devuelve la ficha de una película en el idioma pedido ("es" o "en";

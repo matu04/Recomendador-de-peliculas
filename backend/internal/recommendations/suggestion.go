@@ -32,7 +32,7 @@ const (
 var ErrInvalidSuggestion = errors.New("salida del modelo inválida")
 
 // SuggestionInput es todo lo que se le cuenta al modelo sobre el usuario y la
-// solicitud actual. Los géneros van ya con su nombre (en inglés). Todos los
+// solicitud actual. Los géneros van ya con su nombre (en el idioma de la solicitud). Todos los
 // textos del usuario (títulos de favoritas, descripción, nota) son datos NO
 // confiables: buildPrompt los sanitiza y los entrecomilla.
 type SuggestionInput struct {
@@ -41,6 +41,11 @@ type SuggestionInput struct {
 	AvoidedGenres    []string
 	TasteDescription string
 	Params           RequestParams
+
+	// Rejected son títulos que ya se sugirieron en esta misma solicitud y se
+	// descartaron (ya favoritos, sin resolver o de un género a evitar): se le
+	// pide al modelo no repetirlos, para no gastar intentos en lo mismo.
+	Rejected []string
 }
 
 // Suggestion es la película propuesta por el modelo. Todavía NO está

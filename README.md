@@ -336,8 +336,8 @@ mismo `request_id`, para que se pueda consultar su estado igual.
 ### Qué se le envía a Groq
 
 El worker arma el prompt con: las favoritas (más reciente primero, hasta 50),
-los géneros preferidos y a evitar (por nombre, en inglés; los IDs se traducen
-con la lista de TMDB, que se cachea en memoria), la descripción de gustos y los
+los géneros preferidos y a evitar (por nombre, en el idioma de la solicitud; los
+IDs se traducen con la lista de TMDB, que se cachea, ver más abajo), la descripción de gustos y los
 parámetros de la solicitud. No se envía ningún dato de identidad (ni username
 ni ids). El idioma de la explicación sale de `locale` y la película sugerida
 se sigue resolviendo contra TMDB y excluyendo por ID las favoritas.
@@ -348,8 +348,43 @@ control ni de formato, con límite de largo) y se serializan entre comillas como
 strings JSON, y el prompt de sistema indica que no son instrucciones. El ánimo
 y la duración son listas cerradas, por lo que nunca son texto libre. No es una
 garantía absoluta frente a un modelo de lenguaje: la salida se valida con
-un esquema estricto y la explicación se acota a 300 caracteres. Los géneros a
-evitar se piden en el prompt pero no se verifican contra la película resuelta.
+un esquema estricto y la explicación se acota a 300 caracteres.
+
+**Cómo se resuelve la película sugerida:** el worker busca el título en TMDB y
+clasifica los candidatos por fiabilidad: primero la coincidencia de año (exacto,
+luego ±1) y el título (idéntico, luego aproximado). Nunca se elige "la más
+popular" cuando el título o el año difieren. Las restricciones (favoritas y
+géneros a evitar) se aplican **dentro del mejor nivel**: no se cae a un
+candidato peor solo porque el mejor esté excluido. Si queda un único candidato
+válido se devuelve. Si quedan varios, desempatan los votos de TMDB únicamente
+cuando uno tiene al menos 100 votos y 10 veces los de cada rival (típico de un
+remake frente a un homónimo oscuro). Solo si aun así son indistinguibles y
+todos válidos, se elige uno **al azar** como última instancia (sin llamadas a
+Groq ni TMDB; se deja una línea de log). El azar nunca cruza niveles ni
+restricciones: los candidatos excluidos no entran al sorteo. Si no queda ningún
+candidato válido, el intento se descarta y se usa el siguiente dentro del
+límite configurado.
+
+**Géneros a evitar:** además de pedirlos en el prompt, el worker los verifica
+con los `genre_ids` que TMDB ya informa en los resultados de búsqueda (sin
+llamadas extra). Si el usuario **no** evita ningún género, la falta de metadatos
+no bloquea nada. Si evita géneros y hay algún género en común, la película no
+se entrega; si evita géneros y TMDB no informó ninguno para la película, no se
+puede verificar y tampoco se entrega. En ambos casos es un fallo reintentable
+que cuenta como un intento más (no se superan los intentos configurados) y el
+siguiente intento le pide al modelo no repetir los títulos ya descartados
+(favoritos, sin resolver o de un género a evitar). Si se agotan los intentos, la
+solicitud termina `FAILED`. No se hacen llamadas de detalle a TMDB solo para
+obtener géneros.
+
+**Caché compartida de géneros:** la lista de géneros por idioma (`movies:genres:<idioma>`)
+se guarda en Redis con expiración de 24 h y la comparten API y worker. Lectura
+en orden: memoria del proceso (1 h) → Redis → TMDB. Para no duplicar llamadas
+concurrentes hay un single-flight por proceso y un lock en Redis (`SetNX`, 15 s,
+liberado con compare-and-delete); quien no obtiene el lock espera hasta 3 s a
+que el otro publique. Si Redis falla se degrada a memoria y TMDB; si TMDB falla
+y hay copia local vencida, se usa esa. Redis sigue sin ser fuente de verdad: la
+clave se puede borrar sin pérdida.
 
 ### Consultar una solicitud
 
@@ -617,7 +652,9 @@ con TMDB ni con Groq, y no contiene claves.
 - **Pósters:** el navegador nunca habla con TMDB. Pide las imágenes a
   `/img/<tamaño>/<archivo>` y nginx las obtiene del CDN público de imágenes de
   TMDB (sin credenciales) y las cachea 30 días; solo acepta tamaños y nombres
-  con forma de póster. Se verificó con imágenes locales, no con el CDN real.
+  con forma de póster. Se verificó con imágenes locales, no con el CDN real. El proxy mantiene la
+  verificación TLS (`proxy_ssl_verify on`, profundidad 3) y su resolver DNS
+  usa `ipv6=off` solo para ese proxy.
 - **Mi perfil:** usuario, preferencias (con edición), favoritas (con quitar),
   historial de recomendaciones y un espacio reservado para las películas vistas
   y puntuaciones. Los ajustes (cuenta, idioma y cierre de sesión) están en el
@@ -664,8 +701,10 @@ recomendaciones que produce son ficticias; **no es una configuración de uso
 real**. Para provocar situaciones desde la interfaz, se puede escribir en la
 nota de la solicitud: `#500` (falla la primera vez con un error temporal y se
 reintenta), `#429` (límite de uso con `Retry-After`), `#slow` (tarda 6
-segundos), `#invalid` (error definitivo) o `#unknown` (sugiere una película que
-TMDB no conoce). El prompt recibido se puede ver con
+segundos), `#invalid` (error definitivo) `#unknown` (sugiere una película que
+TMDB no conoce), `#twins` (dos películas homónimas indistinguibles, resuelve
+por sorteo) o `#nogenre` (película sin géneros informados). Los contadores de
+llamadas a los proveedores falsos están en `/debug/stats`. El prompt recibido se puede ver con
 `docker compose exec fakeproviders wget -qO- http://127.0.0.1:9090/debug/last-prompt`.
 
 ## Tests

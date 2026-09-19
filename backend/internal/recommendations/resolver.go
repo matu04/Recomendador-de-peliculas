@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -15,21 +18,39 @@ import (
 // maxYearDistance es cuántos años puede diferir el estreno de TMDB del
 // release_year sugerido. Los modelos suelen errar por uno (estreno de
 // festival vs. estreno comercial, o por región). Es una tolerancia, no un
-// empate: a igual título, el año exacto siempre gana (ver selectCandidate).
+// empate: a igual título, el año exacto siempre gana (ver identify).
 const maxYearDistance = 1
 
+const (
+	// dominantMinVotes y dominantVoteRatio definen cuándo un candidato "gana por
+	// votos" entre otros igualmente identificados: debe tener al menos
+	// dominantMinVotes votos y dominantVoteRatio veces los de cada rival. Con
+	// duplicados homónimos del mismo año, la película conocida tiene órdenes de
+	// magnitud más votos que una ficha obscura; con votos parecidos no hay ventaja.
+	dominantMinVotes  = 100
+	dominantVoteRatio = 10
+)
+
 var (
-	// ErrMovieNotResolved indica que TMDB no devolvió una película que
-	// corresponda de forma confiable a la Suggestion: sin resultados, ninguno
-	// con título y año compatibles, o más de una película igualmente
-	// plausible (identidad incierta: no se persiste). Un nuevo intento con
-	// Groq podría proponer otra película.
+	// ErrMovieNotResolved indica que TMDB no devolvió ninguna película que
+	// corresponda de forma confiable a la Suggestion: sin resultados o ninguno
+	// con título y año compatibles. Un nuevo intento con Groq podría proponer
+	// otra película.
 	ErrMovieNotResolved = errors.New("no se pudo resolver la sugerencia contra TMDB")
 
 	// ErrAlreadyLiked indica que la película resuelta ya está entre los
 	// likes del usuario. La comparación es por tmdb_movie_id, nunca por
 	// título.
 	ErrAlreadyLiked = errors.New("la película sugerida ya está en los likes del usuario")
+
+	// ErrAvoidedGenre indica que la película resuelta pertenece a un género que
+	// el usuario pidió evitar. La comparación es por ID de género de TMDB.
+	ErrAvoidedGenre = errors.New("la película sugerida pertenece a un género que el usuario quiere evitar")
+
+	// ErrGenresUnverifiable indica que el usuario pidió evitar géneros y TMDB no
+	// informa los de la película: no se puede comprobar la restricción y, por eso,
+	// no se acepta.
+	ErrGenresUnverifiable = errors.New("no se pueden verificar los géneros de la película sugerida")
 )
 
 // movieSearcher es lo único que el Resolver necesita de TMDB. Se define del
@@ -44,21 +65,46 @@ type movieSearcher interface {
 //
 //	GroqProvider: gustos     -> propuesta semántica (título, año, motivo)
 //	TMDB:         propuesta  -> película real e ID confiable
-//	Resolver:     película + likes -> Recommendation aceptable, o error
+//	Resolver:     película + likes + géneros a evitar -> Recommendation, o error
 type Resolver struct {
 	search movieSearcher
+	// pick devuelve un índice en [0, n). Es la ÚNICA fuente de azar del resolver y
+	// se inyecta en los tests para que el sorteo sea determinista.
+	pick func(n int) int
 }
 
 func NewResolver(search movieSearcher) *Resolver {
-	return &Resolver{search: search}
+	return newResolver(search, rand.IntN)
 }
 
-// Resolve busca la Suggestion en TMDB, elige el candidato que la representa
-// y verifica que no esté likeado.
+func newResolver(search movieSearcher, pick func(n int) int) *Resolver {
+	return &Resolver{search: search, pick: pick}
+}
+
+// Resolve identifica en TMDB la película sugerida, descarta lo que el usuario
+// no quiere recibir y entrega una película válida o rechaza la sugerencia.
+//
+// Reglas, en orden (todas con los datos de UNA sola búsqueda, sin llamadas extra):
+//
+//  1. Identificación (identify): se aceptan candidatos con el título (o el título
+//     original) igual tras normalizar y un año a lo sumo maxYearDistance del
+//     sugerido. Se agrupan en niveles de confianza y solo cuenta el MEJOR nivel:
+//     año exacto antes que vecino, coincidencia con `title` antes que solo con
+//     `original_title`, y texto idéntico antes que solo normalizado. Un candidato
+//     de un nivel peor nunca reemplaza a uno mejor.
+//  2. Restricciones: dentro de ese nivel se descartan los candidatos que ya son
+//     favoritos y los que incumplen los géneros a evitar (o no permiten
+//     verificarlos, si hay géneros a evitar). Si TODOS los del mejor nivel quedan
+//     descartados, se rechaza la sugerencia: no se cae a un nivel peor, porque
+//     sería entregar otra película distinta de la que el modelo propuso.
+//  3. Si queda uno, se devuelve.
+//  4. Si quedan varios: gana el que tiene muchos más votos (chooseAmong); y solo si
+//     siguen indistinguibles, como ÚLTIMA instancia, se sortea entre ellos.
 //
 // Errores posibles:
-//   - ErrMovieNotResolved (incluida la ambigüedad) y ErrAlreadyLiked: la
-//     sugerencia no sirve.
+//   - ErrMovieNotResolved: ningún candidato identificado.
+//   - ErrAlreadyLiked, ErrAvoidedGenre o ErrGenresUnverifiable: había candidatos
+//     identificados pero todos quedaron descartados (en ese orden de prioridad).
 //   - un error que envuelve movies.ErrUpstream si TMDB falló; si además
 //     envuelve movies.ErrUpstreamPermanent es definitivo (credenciales,
 //     parámetros), y si no, temporal.
@@ -66,7 +112,7 @@ func NewResolver(search movieSearcher) *Resolver {
 //
 // El Recommendation devuelto toma tmdb_movie_id, title y poster_path de TMDB
 // (fuente de verdad) y conserva el reasoning de la Suggestion tal cual.
-func (r *Resolver) Resolve(ctx context.Context, suggestion Suggestion, liked []likes.Like) (Recommendation, error) {
+func (r *Resolver) Resolve(ctx context.Context, suggestion Suggestion, liked []likes.Like, avoidedGenreIDs []int) (Recommendation, error) {
 	wantedTitle := normalizeTitle(suggestion.Title)
 	if wantedTitle == "" {
 		return Recommendation{}, ErrMovieNotResolved
@@ -81,21 +127,17 @@ func (r *Resolver) Resolve(ctx context.Context, suggestion Suggestion, liked []l
 		return Recommendation{}, fmt.Errorf("buscando en TMDB: %w", err)
 	}
 
-	best, err := selectCandidate(candidates, wantedTitle, suggestion.ReleaseYear)
-	if err != nil {
-		return Recommendation{}, err
+	tier := identify(candidates, suggestion.Title, wantedTitle, suggestion.ReleaseYear)
+	if len(tier) == 0 {
+		return Recommendation{}, ErrMovieNotResolved
 	}
 
-	// La exclusión se decide SOLO por ID y SOLO sobre la película ya
-	// resuelta sin ambigüedad. Si es un like, se rechaza la sugerencia: no se
-	// pasa a otro candidato, porque sería elegir otra película para
-	// satisfacer la exclusión en vez de la que el modelo propuso.
-	for _, l := range liked {
-		if l.TMDBMovieID == best.ID {
-			return Recommendation{}, ErrAlreadyLiked
-		}
+	valid, exclusion := applyRestrictions(tier, liked, avoidedGenreIDs)
+	if len(valid) == 0 {
+		return Recommendation{}, exclusion
 	}
 
+	best := r.chooseAmong(valid)
 	return Recommendation{
 		TMDBMovieID: best.ID,
 		Title:       best.Title,
@@ -104,66 +146,183 @@ func (r *Resolver) Resolve(ctx context.Context, suggestion Suggestion, liked []l
 	}, nil
 }
 
-// selectCandidate elige el candidato que representa la Suggestion, o falla
-// si no hay ninguno confiable. Un candidato es plausible si:
+// match es un candidato con su nivel de identificación. Menor es mejor en
+// yearDistance; mayor es mejor en titleRank y exactText.
+type match struct {
+	movies.SearchCandidate
+	yearDistance int
+	titleRank    int  // 2: coincide `title`; 1: coincide solo `original_title`
+	exactText    bool // el texto coincide tal cual (ignorando mayúsculas), no solo normalizado
+}
+
+func (m match) sameTier(o match) bool {
+	return m.yearDistance == o.yearDistance && m.titleRank == o.titleRank && m.exactText == o.exactText
+}
+
+// betterThan compara niveles: primero el año (el dato más discriminante), luego
+// de qué campo coincide el título y por último si el texto es idéntico.
+func (m match) betterThan(o match) bool {
+	if m.yearDistance != o.yearDistance {
+		return m.yearDistance < o.yearDistance
+	}
+	if m.titleRank != o.titleRank {
+		return m.titleRank > o.titleRank
+	}
+	return m.exactText && !o.exactText
+}
+
+// identify devuelve los candidatos del MEJOR nivel de identificación (sin IDs
+// repetidos), o ninguno si no hay ninguno plausible. Un candidato es plausible si:
 //  1. su ID es válido (> 0);
 //  2. su title u original_title coincide con el pedido tras normalizar
-//     (igualdad exacta, no fuzzy);
+//     (igualdad exacta sobre una forma canónica, no fuzzy);
 //  3. su release_date es una fecha válida cuyo año dista como máximo
 //     maxYearDistance de wantedYear.
-//
-// De los plausibles solo cuentan los de MENOR distancia de año (el año
-// exacto gana a los vecinos). Se deduplican por ID y:
-//   - queda exactamente un ID: es la película;
-//   - no queda ninguno: ErrMovieNotResolved;
-//   - quedan dos o más IDs distintos: ErrMovieNotResolved (ambigüedad).
-//
-// Ante la ambigüedad NO se desempata por popularidad, votos, ID ni orden de
-// TMDB: la prioridad es no persistir una identidad incierta. Como no hay
-// elección arbitraria, el resultado no depende del orden de los resultados.
-func selectCandidate(candidates []movies.SearchCandidate, wantedTitle string, wantedYear int) (movies.SearchCandidate, error) {
-	bestDistance := maxYearDistance + 1
-	var atBest []movies.SearchCandidate // IDs distintos a la menor distancia
-
+func identify(candidates []movies.SearchCandidate, rawTitle, wantedTitle string, wantedYear int) []match {
+	bestByID := map[int]match{}
 	for _, c := range candidates {
 		if c.ID <= 0 {
 			continue
 		}
-		if normalizeTitle(c.Title) != wantedTitle && normalizeTitle(c.OriginalTitle) != wantedTitle {
+		m := match{SearchCandidate: c}
+		switch {
+		case normalizeTitle(c.Title) == wantedTitle:
+			m.titleRank = 2
+			m.exactText = strings.EqualFold(strings.TrimSpace(c.Title), strings.TrimSpace(rawTitle))
+		case normalizeTitle(c.OriginalTitle) == wantedTitle:
+			m.titleRank = 1
+			m.exactText = strings.EqualFold(strings.TrimSpace(c.OriginalTitle), strings.TrimSpace(rawTitle))
+		default:
 			continue
 		}
 		year, ok := releaseYear(c.ReleaseDate)
 		if !ok {
 			continue
 		}
-		distance := max(year-wantedYear, wantedYear-year)
-		if distance > maxYearDistance {
+		m.yearDistance = max(year-wantedYear, wantedYear-year)
+		if m.yearDistance > maxYearDistance {
 			continue
 		}
-
-		if distance < bestDistance {
-			bestDistance = distance
-			atBest = atBest[:0]
-		}
-		if distance == bestDistance && !containsID(atBest, c.ID) {
-			atBest = append(atBest, c)
+		if previous, seen := bestByID[c.ID]; !seen || m.betterThan(previous) {
+			bestByID[c.ID] = m
 		}
 	}
 
-	switch len(atBest) {
-	case 0:
-		return movies.SearchCandidate{}, ErrMovieNotResolved
-	case 1:
-		return atBest[0], nil
-	default:
-		// Solo el conteo: sirve para diagnosticar sin volcar datos de TMDB.
-		return movies.SearchCandidate{}, fmt.Errorf("%w: %d candidatos igualmente plausibles", ErrMovieNotResolved, len(atBest))
+	var top []match
+	for _, m := range bestByID {
+		switch {
+		case len(top) == 0 || m.betterThan(top[0]):
+			top = []match{m}
+		case m.sameTier(top[0]):
+			top = append(top, m)
+		}
 	}
+	// Orden estable (por ID): el resultado no depende del orden de TMDB ni del mapa.
+	slices.SortFunc(top, func(a, b match) int { return a.ID - b.ID })
+	return top
 }
 
-func containsID(candidates []movies.SearchCandidate, id int) bool {
-	for _, c := range candidates {
-		if c.ID == id {
+// applyRestrictions separa los candidatos válidos de los descartados. Si no
+// queda ninguno válido, devuelve el motivo de exclusión de mayor prioridad
+// (favorita, luego género a evitar, luego géneros no verificables).
+func applyRestrictions(tier []match, liked []likes.Like, avoidedGenreIDs []int) (valid []match, exclusion error) {
+	rank := func(err error) int {
+		switch err {
+		case ErrAlreadyLiked:
+			return 3
+		case ErrAvoidedGenre:
+			return 2
+		default:
+			return 1
+		}
+	}
+	for _, m := range tier {
+		reason := restriction(m, liked, avoidedGenreIDs)
+		if reason == nil {
+			valid = append(valid, m)
+			continue
+		}
+		if exclusion == nil || rank(reason) > rank(exclusion) {
+			exclusion = reason
+		}
+	}
+	return valid, exclusion
+}
+
+// restriction devuelve por qué un candidato no puede entregarse, o nil si puede.
+func restriction(m match, liked []likes.Like, avoidedGenreIDs []int) error {
+	// Favoritas: por ID de TMDB, nunca por título.
+	for _, l := range liked {
+		if l.TMDBMovieID == m.ID {
+			return ErrAlreadyLiked
+		}
+	}
+	// Géneros a evitar. Sin géneros a evitar no hay restricción (y la falta de
+	// metadatos no bloquea). Con ellos, la película debe poder verificarse: si TMDB
+	// no informa sus géneros no se acepta automáticamente.
+	if len(avoidedGenreIDs) > 0 {
+		if len(m.GenreIDs) == 0 {
+			return ErrGenresUnverifiable
+		}
+		if hasAny(m.GenreIDs, avoidedGenreIDs) {
+			return ErrAvoidedGenre
+		}
+	}
+	return nil
+}
+
+// chooseAmong elige entre candidatos válidos que quedaron en el mismo nivel de
+// identificación y cumplen todas las restricciones (valid ya viene ordenado por ID).
+//
+//  1. Uno solo: es ese.
+//  2. Si uno tiene muchos más votos que todos los demás (dominantMinVotes y
+//     dominantVoteRatio), gana: es la película conocida frente a fichas homónimas.
+//  3. ÚLTIMA instancia: siguen indistinguibles, se sortea entre ELLOS. El sorteo
+//     nunca ve candidatos descartados ni de otro nivel, y no hace ninguna llamada
+//     externa.
+func (r *Resolver) chooseAmong(valid []match) match {
+	if len(valid) == 1 {
+		return valid[0]
+	}
+	if dominant, ok := dominantByVotes(valid); ok {
+		return dominant
+	}
+	ids := make([]int, len(valid))
+	for i, m := range valid {
+		ids[i] = m.ID
+	}
+	// Solo IDs públicos de TMDB: sirve para auditar el sorteo sin volcar datos.
+	log.Printf("resolver: %d candidatos indistinguibles y válidos (TMDB ids %v): se elige uno al azar", len(valid), ids)
+	index := r.pick(len(valid))
+	if index < 0 || index >= len(valid) {
+		index = ((index % len(valid)) + len(valid)) % len(valid)
+	}
+	return valid[index]
+}
+
+// dominantByVotes devuelve el candidato con muchos más votos que todos los demás.
+func dominantByVotes(valid []match) (match, bool) {
+	top := valid[0]
+	for _, m := range valid[1:] {
+		if m.VoteCount > top.VoteCount {
+			top = m
+		}
+	}
+	if top.VoteCount < dominantMinVotes {
+		return match{}, false
+	}
+	for _, m := range valid {
+		if m.ID != top.ID && top.VoteCount < dominantVoteRatio*m.VoteCount {
+			return match{}, false
+		}
+	}
+	return top, true
+}
+
+// hasAny indica si algún elemento de ids figura en wanted.
+func hasAny(ids, wanted []int) bool {
+	for _, id := range ids {
+		if slices.Contains(wanted, id) {
 			return true
 		}
 	}

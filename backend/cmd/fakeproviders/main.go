@@ -34,6 +34,7 @@ type film struct {
 	Year     int
 	Overview string
 	Runtime  int
+	Votes    int // vote_count que informa la búsqueda
 	Genres   []int
 	// Trailer: "" = sin tráiler; "official" o "unofficial".
 	Trailer string
@@ -42,20 +43,25 @@ type film struct {
 // catalog: las primeras películas son las "populares"; las del final son las que
 // el Groq falso sugiere.
 var catalog = []film{
-	{603, "The Matrix", 1999, "Un hacker descubre que su realidad es una simulación.", 136, []int{28, 878}, "official"},
-	{27205, "Inception", 2010, "Un ladrón de sueños recibe una última misión.", 148, []int{28, 878, 53}, "official"},
-	{157336, "Interstellar", 2014, "Un grupo de astronautas viaja a través de un agujero de gusano.", 169, []int{12, 18, 878}, "official"},
-	{155, "The Dark Knight", 2008, "Batman enfrenta al Joker en Gotham.", 152, []int{18, 28, 53}, "unofficial"},
-	{335984, "Blade Runner 2049", 2017, "Un nuevo blade runner descubre un secreto enterrado.", 164, []int{878, 18}, "official"},
-	{329865, "Arrival", 2016, "Una lingüista intenta comunicarse con visitantes extraterrestres.", 116, []int{18, 878, 9648}, "official"},
-	{264660, "Ex Machina", 2015, "Un programador evalúa a una inteligencia artificial.", 108, []int{18, 878}, ""},
-	{438631, "Dune", 2021, "Un joven heredero viaja al planeta desértico Arrakis.", 155, []int{878, 12}, "official"},
-	{152601, "Her", 2013, "Un escritor solitario se enamora de un sistema operativo.", 126, []int{10749, 878, 18}, ""},
-	{49047, "Gravity", 2013, "Dos astronautas quedan a la deriva en el espacio.", 91, []int{878, 53}, "official"},
-	{17431, "Moon", 2009, "Un astronauta cerca del fin de su contrato en la Luna.", 97, []int{878, 18, 9648}, "official"},
-	{1124, "The Prestige", 2006, "Dos magos rivales compiten por el mejor truco.", 130, []int{18, 9648, 878}, "unofficial"},
-	{244786, "Whiplash", 2014, "Un joven baterista bajo la presión de un profesor implacable.", 107, []int{18}, "official"},
-	{496243, "Parasite", 2019, "Una familia pobre se infiltra en una casa adinerada.", 133, []int{35, 53, 18}, "official"},
+	{603, "The Matrix", 1999, "Un hacker descubre que su realidad es una simulación.", 136, 8000, []int{28, 878}, "official"},
+	{27205, "Inception", 2010, "Un ladrón de sueños recibe una última misión.", 148, 8000, []int{28, 878, 53}, "official"},
+	{157336, "Interstellar", 2014, "Un grupo de astronautas viaja a través de un agujero de gusano.", 169, 8000, []int{12, 18, 878}, "official"},
+	{155, "The Dark Knight", 2008, "Batman enfrenta al Joker en Gotham.", 152, 8000, []int{18, 28, 53}, "unofficial"},
+	{335984, "Blade Runner 2049", 2017, "Un nuevo blade runner descubre un secreto enterrado.", 164, 8000, []int{878, 18}, "official"},
+	{329865, "Arrival", 2016, "Una lingüista intenta comunicarse con visitantes extraterrestres.", 116, 8000, []int{18, 878, 9648}, "official"},
+	{264660, "Ex Machina", 2015, "Un programador evalúa a una inteligencia artificial.", 108, 8000, []int{18, 878}, ""},
+	{438631, "Dune", 2021, "Un joven heredero viaja al planeta desértico Arrakis.", 155, 8000, []int{878, 12}, "official"},
+	{152601, "Her", 2013, "Un escritor solitario se enamora de un sistema operativo.", 126, 8000, []int{10749, 878, 18}, ""},
+	{49047, "Gravity", 2013, "Dos astronautas quedan a la deriva en el espacio.", 91, 8000, []int{878, 53}, "official"},
+	{17431, "Moon", 2009, "Un astronauta cerca del fin de su contrato en la Luna.", 97, 8000, []int{878, 18, 9648}, "official"},
+	{1124, "The Prestige", 2006, "Dos magos rivales compiten por el mejor truco.", 130, 8000, []int{18, 9648, 878}, "unofficial"},
+	{244786, "Whiplash", 2014, "Un joven baterista bajo la presión de un profesor implacable.", 107, 8000, []int{18}, "official"},
+	{496243, "Parasite", 2019, "Una familia pobre se infiltra en una casa adinerada.", 133, 8000, []int{35, 53, 18}, "official"},
+	// Duplicados homónimos del mismo año (para el sorteo del resolver) y una película
+	// sin géneros en TMDB (para los géneros no verificables).
+	{900001, "Gemelas", 2015, "Primera ficha homónima.", 90, 30, []int{18}, ""},
+	{900002, "Gemelas", 2015, "Segunda ficha homónima.", 92, 32, []int{18}, ""},
+	{900010, "Sin Género", 2018, "Película sin géneros informados.", 88, 500, []int{}, ""},
 }
 
 // suggestionOrder: candidatas del Groq falso, en orden de preferencia (por ID).
@@ -72,9 +78,16 @@ type server struct {
 	mu         sync.Mutex
 	seen       map[string]int // veces que se vio cada prompt con un comportamiento de prueba
 	lastPrompt string
+	calls      map[string]int // llamadas recibidas por endpoint (GET /debug/stats)
 }
 
-func newServer() *server { return &server{seen: map[string]int{}} }
+func newServer() *server { return &server{seen: map[string]int{}, calls: map[string]int{}} }
+
+func (s *server) count(name string) {
+	s.mu.Lock()
+	s.calls[name]++
+	s.mu.Unlock()
+}
 
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
@@ -83,6 +96,11 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /3/search/movie", s.search)
 	mux.HandleFunc("GET /3/genre/movie/list", s.genres)
 	mux.HandleFunc("GET /3/movie/{id}", s.detail)
+	mux.HandleFunc("GET /debug/stats", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		writeJSON(w, http.StatusOK, s.calls)
+	})
 	mux.HandleFunc("GET /debug/last-prompt", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -111,7 +129,7 @@ func pageOf(films []film) map[string]any {
 	results := make([]map[string]any, 0, len(films))
 	for _, f := range films {
 		results = append(results, map[string]any{
-			"id": f.ID, "title": f.Title, "original_title": f.Title, "poster_path": posterPath(f),
+			"id": f.ID, "title": f.Title, "original_title": f.Title, "poster_path": posterPath(f), "vote_count": f.Votes,
 			"overview": f.Overview, "release_date": fmt.Sprintf("%d-06-15", f.Year), "genre_ids": f.Genres,
 		})
 	}
@@ -121,12 +139,14 @@ func pageOf(films []film) map[string]any {
 func posterPath(f film) string { return fmt.Sprintf("/fake%d.jpg", f.ID) }
 
 func (s *server) popular(w http.ResponseWriter, r *http.Request) {
+	s.count("popular")
 	if authorized(w, r) {
 		writeJSON(w, http.StatusOK, pageOf(catalog[:8]))
 	}
 }
 
 func (s *server) search(w http.ResponseWriter, r *http.Request) {
+	s.count("search")
 	if !authorized(w, r) {
 		return
 	}
@@ -148,6 +168,7 @@ func languageOf(r *http.Request) string {
 }
 
 func (s *server) genres(w http.ResponseWriter, r *http.Request) {
+	s.count("genres_" + languageOf(r))
 	if !authorized(w, r) {
 		return
 	}
@@ -160,6 +181,7 @@ func (s *server) genres(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) detail(w http.ResponseWriter, r *http.Request) {
+	s.count("detail")
 	if !authorized(w, r) {
 		return
 	}
@@ -207,7 +229,11 @@ type chatRequest struct {
 //	#slow     -> tarda 6 segundos (muestra PROCESSING).
 //	#invalid  -> clave inválida: 401 siempre (error definitivo, termina FAILED).
 //	#unknown  -> sugiere una película que TMDB no conoce (no se puede resolver).
+//	#twins    -> sugiere "Gemelas" (2015), que TMDB tiene dos veces (indistinguibles).
+//	#nogenre  -> sugiere "Sin Género" (2018), que TMDB informa sin géneros; si ya se
+//	             descartó (figura entre comillas en el prompt) sugiere una normal.
 func (s *server) chat(w http.ResponseWriter, r *http.Request) {
+	s.count("chat")
 	if !authorized(w, r) {
 		return
 	}
@@ -246,7 +272,13 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	title, year := "Película Inexistente Uno", 1901
-	if !strings.Contains(user, "#unknown") {
+	switch {
+	case strings.Contains(user, "#unknown"):
+	case strings.Contains(user, "#twins"):
+		title, year = "Gemelas", 2015
+	case strings.Contains(user, "#nogenre") && !strings.Contains(user, `"Sin Género"`):
+		title, year = "Sin Género", 2018
+	default:
 		title, year = pickSuggestion(user)
 	}
 	content, _ := json.Marshal(map[string]any{

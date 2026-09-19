@@ -51,6 +51,8 @@ type tmdbResponse struct {
 		ReleaseDate string `json:"release_date"`
 		// Solo lo usa SearchCandidates; Movie (el DTO al cliente) no lo expone.
 		OriginalTitle string `json:"original_title"`
+		GenreIDs      []int  `json:"genre_ids"`
+		VoteCount     int    `json:"vote_count"`
 	} `json:"results"`
 }
 
@@ -108,6 +110,8 @@ func (p *TMDBProvider) SearchCandidates(ctx context.Context, query string) ([]Se
 			Title:         r.Title,
 			OriginalTitle: r.OriginalTitle,
 			ReleaseDate:   r.ReleaseDate,
+			GenreIDs:      r.GenreIDs,
+			VoteCount:     r.VoteCount,
 		}
 		if r.PosterPath != "" {
 			poster := r.PosterPath

@@ -227,13 +227,15 @@ func (f *fakePreferences) GetPreferences(ctx context.Context, userID uuid.UUID) 
 }
 
 type fakeGenres struct {
-	genres []movies.Genre
-	err    error
-	calls  int
+	genres    []movies.Genre
+	err       error
+	calls     int
+	languages []string
 }
 
 func (f *fakeGenres) Genres(ctx context.Context, language string) ([]movies.Genre, error) {
 	f.calls++
+	f.languages = append(f.languages, language)
 	return f.genres, f.err
 }
 
@@ -248,13 +250,15 @@ type fakeResolver struct {
 	steps       []resolveStep
 	calls       int
 	suggestions []Suggestion
+	avoided     [][]int
 }
 
-func (f *fakeResolver) Resolve(ctx context.Context, s Suggestion, liked []likes.Like) (Recommendation, error) {
+func (f *fakeResolver) Resolve(ctx context.Context, s Suggestion, liked []likes.Like, avoidedGenreIDs []int) (Recommendation, error) {
 	f.log.add("resolve")
 	step := f.steps[min(f.calls, len(f.steps)-1)]
 	f.calls++
 	f.suggestions = append(f.suggestions, s)
+	f.avoided = append(f.avoided, avoidedGenreIDs)
 	if step.hook != nil {
 		step.hook()
 	}
@@ -1662,5 +1666,140 @@ func TestProcessor_PreferencesReadFailure_IsInfrastructureFailure(t *testing.T) 
 	}
 	if !slices.Contains(h.log.events, "queue.requeue") || slices.Contains(h.log.events, "queue.ack") {
 		t.Fatalf("el mensaje debe volver a la cola sin ack: %q", h.log.events)
+	}
+}
+
+// ---- géneros a evitar ----
+
+func TestProcessor_PassesAvoidedGenreIDsToTheResolver(t *testing.T) {
+	h := newHarness(t)
+	h.prefs.found = true
+	h.prefs.prefs = profile.Preferences{FavoriteGenreIDs: []int{878}, AvoidedGenreIDs: []int{27, 53}}
+	h.genres.genres = []movies.Genre{{ID: 878, Name: "Science Fiction"}}
+
+	if err := h.run(); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+
+	if len(h.resolver.avoided) != 1 || len(h.resolver.avoided[0]) != 2 || h.resolver.avoided[0][0] != 27 || h.resolver.avoided[0][1] != 53 {
+		t.Fatalf("el resolver debe recibir los géneros a evitar del usuario: %v", h.resolver.avoided)
+	}
+}
+
+func TestProcessor_AvoidedGenre_IsRejectedThenRetriedAskingNotToRepeatTheTitle(t *testing.T) {
+	h := newHarness(t)
+	h.groq.steps = []suggestStep{
+		{suggestion: Suggestion{Title: "Terror en la casa", ReleaseYear: 2001, Reasoning: "a"}},
+		{suggestion: Suggestion{Title: "Comedia familiar", ReleaseYear: 2010, Reasoning: "b"}},
+	}
+	h.resolver.steps = []resolveStep{{err: ErrAvoidedGenre}, {rec: goodRecommend}}
+
+	if err := h.run(); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+
+	if h.repo.req.Status != StatusCompleted || h.groq.calls != 2 {
+		t.Fatalf("esperado COMPLETED tras 2 intentos, fue %v con %d llamadas al modelo", h.repo.req.Status, h.groq.calls)
+	}
+	if len(h.groq.inputs[0].Rejected) != 0 {
+		t.Errorf("el primer intento no tiene descartadas: %v", h.groq.inputs[0].Rejected)
+	}
+	if got := h.groq.inputs[1].Rejected; len(got) != 1 || got[0] != "Terror en la casa" {
+		t.Errorf("el segundo intento debe pedir no repetir la película descartada: %v", got)
+	}
+}
+
+func TestProcessor_AvoidedGenre_NeverExceedsTheAttemptLimit(t *testing.T) {
+	h := newHarness(t)
+	h.resolver.steps = []resolveStep{{err: ErrAvoidedGenre}} // siempre incumple
+
+	if err := h.run(); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+
+	if h.repo.req.Status != StatusFailed {
+		t.Fatalf("sin una película válida debe terminar FAILED, fue %v", h.repo.req.Status)
+	}
+	if h.groq.calls != DefaultMaxAttempts || h.resolver.calls != DefaultMaxAttempts {
+		t.Fatalf("no debe superar los %d intentos: modelo=%d resolver=%d", DefaultMaxAttempts, h.groq.calls, h.resolver.calls)
+	}
+	if h.repo.req.Attempts != DefaultMaxAttempts {
+		t.Fatalf("attempts debe quedar en el máximo, fue %d", h.repo.req.Attempts)
+	}
+}
+
+func TestProcessor_AvoidedGenre_WithASingleAttemptDoesNotRetry(t *testing.T) {
+	h := newHarness(t)
+	h.p.maxAttempts = 1
+	h.resolver.steps = []resolveStep{{err: ErrAvoidedGenre}}
+
+	if err := h.run(); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+
+	if h.repo.req.Status != StatusFailed || h.groq.calls != 1 {
+		t.Fatalf("con un solo intento no hay reintento: %v, %d llamadas", h.repo.req.Status, h.groq.calls)
+	}
+}
+
+func TestProcessor_OtherUnusableSuggestions_AreAlsoNotRepeated(t *testing.T) {
+	for name, cause := range map[string]error{"ya favorita": ErrAlreadyLiked, "no resuelta": ErrMovieNotResolved} {
+		h := newHarness(t)
+		h.groq.steps = []suggestStep{
+			{suggestion: Suggestion{Title: "Primera", ReleaseYear: 2001, Reasoning: "a"}},
+			{suggestion: Suggestion{Title: "Segunda", ReleaseYear: 2002, Reasoning: "b"}},
+		}
+		h.resolver.steps = []resolveStep{{err: cause}, {rec: goodRecommend}}
+
+		if err := h.run(); err != nil {
+			t.Fatalf("%s: error inesperado: %v", name, err)
+		}
+		if got := h.groq.inputs[1].Rejected; len(got) != 1 || got[0] != "Primera" {
+			t.Errorf("%s: se esperaba descartar %q, fue %v", name, "Primera", got)
+		}
+	}
+}
+
+func TestProcessor_RejectedTitles_DoNotLeakBetweenRequests(t *testing.T) {
+	h := newHarness(t)
+	h.groq.steps = []suggestStep{{suggestion: goodSuggestion}}
+	h.resolver.steps = []resolveStep{{err: ErrAvoidedGenre}, {rec: goodRecommend}}
+	if err := h.run(); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+
+	// Otra solicitud (mismo procesador): empieza sin descartadas.
+	h.repo.req = Request{ID: h.requestID, UserID: h.repo.req.UserID, Status: StatusPending}
+	h.queue.claimOK = true
+	h.resolver.steps = []resolveStep{{rec: goodRecommend}}
+	h.resolver.calls = 0
+	before := len(h.groq.inputs)
+	if err := h.run(); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+
+	if len(h.groq.inputs) <= before || len(h.groq.inputs[before].Rejected) != 0 {
+		t.Fatalf("una solicitud nueva no hereda descartadas: %v", h.groq.inputs[before:])
+	}
+}
+
+func TestProcessor_AsksForGenreNamesInTheRequestLanguage_SoItSharesTheCacheEntryWithTheAPI(t *testing.T) {
+	for _, locale := range []string{"es", "en"} {
+		h := newHarness(t)
+		h.repo.req.Params = RequestParams{Locale: locale}
+		h.prefs.found = true
+		h.prefs.prefs = profile.Preferences{FavoriteGenreIDs: []int{28}}
+		h.genres.genres = []movies.Genre{{ID: 28, Name: "Acción"}}
+
+		if err := h.run(); err != nil {
+			t.Fatalf("%s: error inesperado: %v", locale, err)
+		}
+
+		if len(h.genres.languages) != 1 || h.genres.languages[0] != locale {
+			t.Errorf("%s: los géneros se piden en el idioma de la solicitud: %v", locale, h.genres.languages)
+		}
+		if got := h.groq.inputs[0].FavoriteGenres; len(got) != 1 || got[0] != "Acción" {
+			t.Errorf("%s: el prompt debe llevar el nombre en ese idioma: %v", locale, got)
+		}
 	}
 }

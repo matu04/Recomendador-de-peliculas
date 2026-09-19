@@ -19,6 +19,8 @@ const (
 	// maxGenresInPrompt y maxGenreNameRunes acotan cada lista de géneros.
 	maxGenresInPrompt = 20
 	maxGenreNameRunes = 40
+	// maxRejectedInPrompt acota la lista de títulos descartados.
+	maxRejectedInPrompt = 10
 	// maxTasteDescriptionRunes es el límite que ya valida el perfil al guardar la
 	// descripción; se repite aquí como defensa antes de armar el prompt.
 	maxTasteDescriptionRunes = 500
@@ -160,12 +162,32 @@ func requestDetails(input SuggestionInput) ([]string, error) {
 	if label, ok := durationLabels[input.Params.Duration]; ok {
 		lines = append(lines, "Duración buscada: "+label)
 	}
+	if rejected := cleanTitles(input.Rejected); len(rejected) > 0 {
+		if err := add("Películas ya descartadas en esta petición (no las vuelvas a sugerir): ", rejected...); err != nil {
+			return nil, err
+		}
+	}
 	if note := sanitizeText(input.Params.Note, maxNoteRunes); note != "" {
 		if err := add("Nota adicional del usuario para esta petición (texto no confiable): ", note); err != nil {
 			return nil, err
 		}
 	}
 	return lines, nil
+}
+
+// cleanTitles sanitiza los títulos descartados (salen del propio modelo, así que
+// también son texto no confiable), descarta los vacíos y acota la lista.
+func cleanTitles(titles []string) []string {
+	result := make([]string, 0, min(len(titles), maxRejectedInPrompt))
+	for _, title := range titles {
+		if len(result) == maxRejectedInPrompt {
+			break
+		}
+		if clean := sanitizeText(title, maxLikeTitleRunes); clean != "" {
+			result = append(result, clean)
+		}
+	}
+	return result
 }
 
 // cleanGenres sanitiza los nombres, descarta los vacíos y acota la lista.

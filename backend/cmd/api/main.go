@@ -62,7 +62,8 @@ func main() {
 	if base := customBaseURL("TMDB_BASE_URL"); base != "" {
 		moviesProvider = movies.NewTMDBProviderWithBaseURL(tmdbToken, base)
 	}
-	moviesService := movies.NewService(moviesProvider)
+	// La lista de géneros se comparte con el worker a través de Redis.
+	moviesService := movies.NewService(moviesProvider).WithGenreCache(movies.NewRedisGenreCache(rdb))
 
 	likeRepo := likes.NewRepository(pool)
 	likeService := likes.NewService(likeRepo)
