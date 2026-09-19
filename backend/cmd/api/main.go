@@ -79,7 +79,8 @@ func main() {
 	mux.Handle("DELETE /api/v1/likes/{tmdb_movie_id}", requireAuth(likes.UnlikeHandler(likeService)))
 	mux.Handle("GET /api/v1/likes", requireAuth(likes.ListLikesHandler(likeService)))
 	mux.Handle("POST /api/v1/recommendations", requireAuth(recommendations.CreateRequestHandler(recommendationService)))
-	mux.Handle("GET /api/v1/recommendations/{request_id}", requireAuth(recommendations.GetStatusHandler(recommendationService)))
+	mux.Handle("GET /api/v1/recommendations", requireAuth(recommendations.ListRequestsHandler(recommendationService)))
+	mux.Handle("GET /api/v1/recommendations/{request_id}", requireAuth(recommendations.GetRequestHandler(recommendationService)))
 
 	addr := ":" + port()
 	log.Printf("api escuchando en %s", addr)

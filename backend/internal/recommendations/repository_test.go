@@ -4,10 +4,12 @@ package recommendations
 
 import (
 	"context"
+	"errors"
 	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -912,4 +914,363 @@ func TestRepository_Claim_Concurrent_AttemptsNeverExceedMax(t *testing.T) {
 			testMaxAttempts, claims-testMaxAttempts-1, processing.Load(), failedReturns.Load(), notClaimed.Load())
 	}
 	requireState(t, repo, id, StatusFailed, testMaxAttempts)
+}
+
+// ---------------------------------------------------------------------------
+// Lectura de solicitudes con su recomendación (GetByIDForUser / ListByUser).
+// ---------------------------------------------------------------------------
+
+// insertRequestAt inserta una solicitud del usuario con estado y created_at
+// controlados (sin pasar por la máquina de estados: solo para preparar datos).
+func insertRequestAt(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, status Status, createdAt time.Time) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	err := pool.QueryRow(context.Background(),
+		`INSERT INTO recommendation_requests (user_id, status, created_at, updated_at)
+		 VALUES ($1, $2::recommendation_status, $3, $3) RETURNING id`,
+		userID, string(status), createdAt,
+	).Scan(&id)
+	if err != nil {
+		t.Fatalf("no se pudo insertar la solicitud: %v", err)
+	}
+	return id
+}
+
+func insertRecommendationFor(t *testing.T, pool *pgxpool.Pool, requestID uuid.UUID, movieID int, title string, poster *string, reasoning string) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(),
+		`INSERT INTO recommendations (request_id, tmdb_movie_id, title, poster_path, reasoning) VALUES ($1, $2, $3, $4, $5)`,
+		requestID, movieID, title, poster, reasoning)
+	if err != nil {
+		t.Fatalf("no se pudo insertar la recomendación: %v", err)
+	}
+}
+
+func newUser(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
+	t.Helper()
+	return createTestUser(t, pool, "rec_view_"+uuid.NewString())
+}
+
+func TestRepository_GetByIDForUser_NonCompletedStatuses_HaveNoRecommendation(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	userID := newUser(t, pool)
+
+	for _, status := range []Status{StatusPending, StatusProcessing, StatusRetrying, StatusFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			id := insertRequestAt(t, pool, userID, status, time.Now())
+
+			view, err := repo.GetByIDForUser(context.Background(), id, userID)
+			if err != nil {
+				t.Fatalf("GetByIDForUser falló: %v", err)
+			}
+			if view.Status != status || view.Recommendation != nil {
+				t.Fatalf("esperado %v sin recomendación, fue %v con %+v", status, view.Status, view.Recommendation)
+			}
+		})
+	}
+}
+
+// Flujo real: Complete persiste solicitud y recomendación en una transacción y
+// la lectura devuelve ambas coherentes.
+func TestRepository_GetByIDForUser_Completed_ReturnsPersistedRecommendation(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	id, userID := newProcessingRequest(t, pool, repo)
+	poster := "/aOIuZAjPaRIE6CMzbazvcHuHXDc.jpg"
+	rec := Recommendation{TMDBMovieID: 603, Title: "The Matrix", PosterPath: &poster, Reasoning: "Porque te gustó la ciencia ficción."}
+	if ok, err := repo.Complete(context.Background(), id, rec); err != nil || !ok {
+		t.Fatalf("Complete falló: ok=%v err=%v", ok, err)
+	}
+
+	view, err := repo.GetByIDForUser(context.Background(), id, userID)
+	if err != nil {
+		t.Fatalf("GetByIDForUser falló: %v", err)
+	}
+	if view.Status != StatusCompleted || view.Recommendation == nil {
+		t.Fatalf("esperado COMPLETED con recomendación, fue %v / %+v", view.Status, view.Recommendation)
+	}
+	got := view.Recommendation
+	if got.TMDBMovieID != 603 || got.Title != "The Matrix" || got.Reasoning != rec.Reasoning || got.PosterPath == nil || *got.PosterPath != poster {
+		t.Fatalf("recomendación inesperada: %+v", got)
+	}
+}
+
+func TestRepository_GetByIDForUser_Completed_NullPosterPath(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	userID := newUser(t, pool)
+	id := insertRequestAt(t, pool, userID, StatusCompleted, time.Now())
+	insertRecommendationFor(t, pool, id, 42, "Sin poster", nil, "motivo")
+
+	view, err := repo.GetByIDForUser(context.Background(), id, userID)
+	if err != nil || view.Recommendation == nil {
+		t.Fatalf("esperada la recomendación: %+v (err %v)", view, err)
+	}
+	if view.Recommendation.PosterPath != nil {
+		t.Fatalf("poster_path debe conservarse como NULL, fue %q", *view.Recommendation.PosterPath)
+	}
+}
+
+// Otro usuario: ErrNotFound, sin filtrar ni la solicitud ni su recomendación.
+// Idéntico a una solicitud inexistente.
+func TestRepository_GetByIDForUser_OtherUserAndMissing_AreIndistinguishable(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	owner, other := newUser(t, pool), newUser(t, pool)
+	id := insertRequestAt(t, pool, owner, StatusCompleted, time.Now())
+	insertRecommendationFor(t, pool, id, 603, "The Matrix", nil, "secreto del dueño")
+
+	view, err := repo.GetByIDForUser(context.Background(), id, other)
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("otro usuario: se esperaba ErrNotFound, fue %v", err)
+	}
+	if view.Recommendation != nil || view.ID != uuid.Nil {
+		t.Fatalf("no debe filtrarse nada: %+v", view)
+	}
+	if _, err := repo.GetByIDForUser(context.Background(), uuid.New(), owner); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("inexistente: se esperaba ErrNotFound, fue %v", err)
+	}
+}
+
+// La recomendación solo aparece en COMPLETED, por construcción del JOIN: una
+// fila huérfana asociada a una solicitud en otro estado no se devuelve.
+func TestRepository_GetByIDForUser_OrphanRecommendation_NotReturnedUnlessCompleted(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	userID := newUser(t, pool)
+
+	for _, status := range []Status{StatusPending, StatusProcessing, StatusRetrying, StatusFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			id := insertRequestAt(t, pool, userID, status, time.Now())
+			insertRecommendationFor(t, pool, id, 1, "Huérfana", nil, "no debería verse")
+
+			view, err := repo.GetByIDForUser(context.Background(), id, userID)
+			if err != nil || view.Recommendation != nil {
+				t.Fatalf("la recomendación no debe aparecer en %v: %+v (err %v)", status, view.Recommendation, err)
+			}
+		})
+	}
+}
+
+// COMPLETED sin recomendación (corrupción): el repositorio no inventa nada,
+// devuelve la solicitud con Recommendation nil; el servicio decide qué hacer.
+func TestRepository_GetByIDForUser_CompletedWithoutRecommendation_ReturnsNilRecommendation(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	userID := newUser(t, pool)
+	id := insertRequestAt(t, pool, userID, StatusCompleted, time.Now())
+
+	view, err := repo.GetByIDForUser(context.Background(), id, userID)
+	if err != nil {
+		t.Fatalf("GetByIDForUser falló: %v", err)
+	}
+	if view.Status != StatusCompleted || view.Recommendation != nil {
+		t.Fatalf("esperado COMPLETED con Recommendation nil, fue %v / %+v", view.Status, view.Recommendation)
+	}
+}
+
+func TestRepository_ListByUser_Empty_ReturnsEmptyNonNilSlice(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+
+	got, err := repo.ListByUser(context.Background(), newUser(t, pool), 50)
+	if err != nil {
+		t.Fatalf("ListByUser falló: %v", err)
+	}
+	if got == nil || len(got) != 0 {
+		t.Fatalf("se esperaba un slice vacío no nil, fue %#v", got)
+	}
+}
+
+func TestRepository_ListByUser_MixedStatuses_EachWithItsOwnRecommendation(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	userID := newUser(t, pool)
+	base := time.Now().Add(-time.Hour)
+
+	pendingID := insertRequestAt(t, pool, userID, StatusPending, base.Add(1*time.Minute))
+	processingID := insertRequestAt(t, pool, userID, StatusProcessing, base.Add(2*time.Minute))
+	retryingID := insertRequestAt(t, pool, userID, StatusRetrying, base.Add(3*time.Minute))
+	failedID := insertRequestAt(t, pool, userID, StatusFailed, base.Add(4*time.Minute))
+	completedA := insertRequestAt(t, pool, userID, StatusCompleted, base.Add(5*time.Minute))
+	completedB := insertRequestAt(t, pool, userID, StatusCompleted, base.Add(6*time.Minute))
+	poster := "/b.jpg"
+	insertRecommendationFor(t, pool, completedA, 111, "Película A", nil, "motivo A")
+	insertRecommendationFor(t, pool, completedB, 222, "Película B", &poster, "motivo B")
+
+	got, err := repo.ListByUser(context.Background(), userID, 50)
+	if err != nil {
+		t.Fatalf("ListByUser falló: %v", err)
+	}
+	if len(got) != 6 {
+		t.Fatalf("esperadas 6 solicitudes, hubo %d", len(got))
+	}
+	byID := map[uuid.UUID]RequestView{}
+	for _, v := range got {
+		byID[v.ID] = v
+	}
+	for id, status := range map[uuid.UUID]Status{pendingID: StatusPending, processingID: StatusProcessing, retryingID: StatusRetrying, failedID: StatusFailed} {
+		if v := byID[id]; v.Status != status || v.Recommendation != nil {
+			t.Errorf("%v: esperado sin recomendación, fue %v / %+v", status, v.Status, v.Recommendation)
+		}
+	}
+	// Cada recomendación queda asociada a SU solicitud (no se cruzan).
+	if v := byID[completedA]; v.Recommendation == nil || v.Recommendation.TMDBMovieID != 111 || v.Recommendation.Title != "Película A" || v.Recommendation.PosterPath != nil {
+		t.Errorf("recomendación de A inesperada: %+v", v.Recommendation)
+	}
+	if v := byID[completedB]; v.Recommendation == nil || v.Recommendation.TMDBMovieID != 222 || v.Recommendation.Reasoning != "motivo B" || v.Recommendation.PosterPath == nil || *v.Recommendation.PosterPath != poster {
+		t.Errorf("recomendación de B inesperada: %+v", v.Recommendation)
+	}
+}
+
+// Orden newest-first por created_at, con desempate determinista por id DESC.
+func TestRepository_ListByUser_NewestFirst_TieBreakByIDDesc(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	userID := newUser(t, pool)
+	base := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
+
+	// Se insertan desordenados a propósito.
+	oldest := insertRequestAt(t, pool, userID, StatusFailed, base)
+	newest := insertRequestAt(t, pool, userID, StatusPending, base.Add(3*time.Hour))
+	middle := insertRequestAt(t, pool, userID, StatusCompleted, base.Add(2*time.Hour))
+	tieA := insertRequestAt(t, pool, userID, StatusProcessing, base.Add(time.Hour))
+	tieB := insertRequestAt(t, pool, userID, StatusProcessing, base.Add(time.Hour)) // mismo created_at
+
+	got, err := repo.ListByUser(context.Background(), userID, 50)
+	if err != nil {
+		t.Fatalf("ListByUser falló: %v", err)
+	}
+
+	firstTie, secondTie := tieA, tieB
+	if tieB.String() > tieA.String() { // id DESC: el mayor primero
+		firstTie, secondTie = tieB, tieA
+	}
+	want := []uuid.UUID{newest, middle, firstTie, secondTie, oldest}
+	if len(got) != len(want) {
+		t.Fatalf("esperadas %d solicitudes, hubo %d", len(want), len(got))
+	}
+	for i, id := range want {
+		if got[i].ID != id {
+			t.Fatalf("posición %d: esperado %v, fue %v", i, id, got[i].ID)
+		}
+	}
+}
+
+// Sin fuga entre usuarios: cada uno ve solo lo suyo, y las recomendaciones de
+// uno no aparecen en el historial del otro.
+func TestRepository_ListByUser_UserIsolation(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	userA, userB := newUser(t, pool), newUser(t, pool)
+	now := time.Now()
+
+	idsA, idsB := map[uuid.UUID]bool{}, map[uuid.UUID]bool{}
+	for i := 0; i < 3; i++ {
+		a := insertRequestAt(t, pool, userA, StatusCompleted, now.Add(time.Duration(i)*time.Minute))
+		insertRecommendationFor(t, pool, a, 1000+i, "Película de A", nil, "motivo de A")
+		idsA[a] = true
+		b := insertRequestAt(t, pool, userB, StatusCompleted, now.Add(time.Duration(i)*time.Minute))
+		insertRecommendationFor(t, pool, b, 2000+i, "Película de B", nil, "motivo de B")
+		idsB[b] = true
+	}
+
+	for _, c := range []struct {
+		name   string
+		user   uuid.UUID
+		mine   map[uuid.UUID]bool
+		theirs map[uuid.UUID]bool
+		title  string
+	}{{"A", userA, idsA, idsB, "Película de A"}, {"B", userB, idsB, idsA, "Película de B"}} {
+		got, err := repo.ListByUser(context.Background(), c.user, 50)
+		if err != nil {
+			t.Fatalf("%s: ListByUser falló: %v", c.name, err)
+		}
+		if len(got) != 3 {
+			t.Fatalf("%s: esperadas 3 solicitudes propias, hubo %d", c.name, len(got))
+		}
+		for _, v := range got {
+			if !c.mine[v.ID] || c.theirs[v.ID] {
+				t.Errorf("%s: solicitud ajena en el historial: %v", c.name, v.ID)
+			}
+			if v.UserID != c.user {
+				t.Errorf("%s: user_id ajeno en la fila: %v", c.name, v.UserID)
+			}
+			if v.Recommendation == nil || v.Recommendation.Title != c.title {
+				t.Errorf("%s: recomendación ajena o ausente: %+v", c.name, v.Recommendation)
+			}
+		}
+	}
+}
+
+func TestRepository_ListByUser_LimitReturnsTheNewest(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	userID := newUser(t, pool)
+	base := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+
+	const total = 55
+	ids := make([]uuid.UUID, 0, total) // ids[i] tiene created_at = base + i minutos
+	for i := 0; i < total; i++ {
+		ids = append(ids, insertRequestAt(t, pool, userID, StatusPending, base.Add(time.Duration(i)*time.Minute)))
+	}
+
+	got, err := repo.ListByUser(context.Background(), userID, 50)
+	if err != nil {
+		t.Fatalf("ListByUser falló: %v", err)
+	}
+	if len(got) != 50 {
+		t.Fatalf("el límite de 50 debe respetarse, hubo %d", len(got))
+	}
+	for i, v := range got { // las 50 más nuevas: ids[54], ids[53], ..., ids[5]
+		if want := ids[total-1-i]; v.ID != want {
+			t.Fatalf("posición %d: esperado %v, fue %v", i, want, v.ID)
+		}
+	}
+
+	three, err := repo.ListByUser(context.Background(), userID, 3)
+	if err != nil || len(three) != 3 || three[0].ID != ids[total-1] {
+		t.Fatalf("limit 3: esperadas las 3 más nuevas, fue %d (err %v)", len(three), err)
+	}
+}
+
+func TestRepository_ListByUser_InvalidLimit_Errors(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	userID := newUser(t, pool)
+
+	for _, limit := range []int{0, -1} {
+		if _, err := repo.ListByUser(context.Background(), userID, limit); err == nil {
+			t.Fatalf("limit=%d: se esperaba error", limit)
+		}
+	}
+}
+
+// El historial también respeta la regla "la recomendación solo aparece en
+// COMPLETED" y conserva un COMPLETED inconsistente con Recommendation nil.
+func TestRepository_ListByUser_OrphanAndInconsistentRows(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	userID := newUser(t, pool)
+	now := time.Now()
+
+	orphan := insertRequestAt(t, pool, userID, StatusProcessing, now)
+	insertRecommendationFor(t, pool, orphan, 1, "Huérfana", nil, "no debería verse")
+	broken := insertRequestAt(t, pool, userID, StatusCompleted, now.Add(time.Minute)) // sin recomendación
+
+	got, err := repo.ListByUser(context.Background(), userID, 50)
+	if err != nil {
+		t.Fatalf("ListByUser falló: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("esperadas 2 solicitudes, hubo %d", len(got))
+	}
+	byID := map[uuid.UUID]RequestView{got[0].ID: got[0], got[1].ID: got[1]}
+	if byID[orphan].Recommendation != nil {
+		t.Fatalf("la recomendación huérfana no debe aparecer: %+v", byID[orphan].Recommendation)
+	}
+	if v := byID[broken]; v.Status != StatusCompleted || v.Recommendation != nil {
+		t.Fatalf("el COMPLETED inconsistente se conserva con Recommendation nil: %+v", v)
+	}
 }

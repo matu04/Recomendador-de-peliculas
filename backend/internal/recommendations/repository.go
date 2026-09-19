@@ -189,23 +189,70 @@ func (r *Repository) Complete(ctx context.Context, id uuid.UUID, rec Recommendat
 	return true, nil
 }
 
+// Consulta de lectura de una solicitud con su recomendación. Es UNA sola
+// sentencia con LEFT JOIN (sin N+1) y por lo tanto un único snapshot: la
+// solicitud y su recomendación siempre son coherentes entre sí.
+//
+//   - recommendations.request_id es UNIQUE: el JOIN produce a lo sumo una fila
+//     por solicitud, sin duplicados.
+//   - La condición r.status = 'COMPLETED' dentro del JOIN hace que la
+//     recomendación solo aparezca en COMPLETED, por construcción, aunque
+//     hubiera una fila huérfana asociada a una solicitud en otro estado.
+//   - El aislamiento por usuario (WHERE r.user_id) es parte de la propia
+//     sentencia: nunca se filtra después en Go.
+const requestViewSelect = `SELECT r.id, r.user_id, r.status, r.attempts, r.last_error, r.created_at, r.updated_at,
+		rec.tmdb_movie_id, rec.title, rec.poster_path, rec.reasoning
+	 FROM recommendation_requests r
+	 LEFT JOIN recommendations rec
+	        ON rec.request_id = r.id AND r.status = 'COMPLETED'::recommendation_status`
+
 // GetByIDForUser devuelve ErrNotFound tanto si el id no existe como si
 // pertenece a otro usuario: el caller no debe poder distinguir ambos
 // casos (mismo criterio ya usado en likes).
-func (r *Repository) GetByIDForUser(ctx context.Context, id, userID uuid.UUID) (Request, error) {
-	req, err := scanRequest(r.pool.QueryRow(ctx,
-		`SELECT id, user_id, status, attempts, last_error, created_at, updated_at
-		 FROM recommendation_requests
-		 WHERE id = $1 AND user_id = $2`,
+func (r *Repository) GetByIDForUser(ctx context.Context, id, userID uuid.UUID) (RequestView, error) {
+	view, err := scanRequestView(r.pool.QueryRow(ctx,
+		requestViewSelect+` WHERE r.id = $1 AND r.user_id = $2`,
 		id, userID,
 	))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return Request{}, ErrNotFound
+			return RequestView{}, ErrNotFound
 		}
-		return Request{}, err
+		return RequestView{}, err
 	}
-	return req, nil
+	return view, nil
+}
+
+// ListByUser devuelve las solicitudes del usuario (con su recomendación cuando
+// corresponde) de la más reciente a la más antigua, hasta limit. El desempate
+// por id hace el orden determinista. Nunca devuelve nil: sin solicitudes
+// devuelve un slice vacío.
+func (r *Repository) ListByUser(ctx context.Context, userID uuid.UUID, limit int) ([]RequestView, error) {
+	if limit < 1 {
+		return nil, errors.New("limit debe ser al menos 1")
+	}
+
+	rows, err := r.pool.Query(ctx,
+		requestViewSelect+` WHERE r.user_id = $1 ORDER BY r.created_at DESC, r.id DESC LIMIT $2`,
+		userID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	views := make([]RequestView, 0)
+	for rows.Next() {
+		view, err := scanRequestView(rows)
+		if err != nil {
+			return nil, err
+		}
+		views = append(views, view)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return views, nil
 }
 
 type rowScanner interface {
@@ -221,4 +268,34 @@ func scanRequest(row rowScanner) (Request, error) {
 	}
 	req.Status = Status(status)
 	return req, nil
+}
+
+// scanRequestView lee una fila de requestViewSelect. Las columnas de la
+// recomendación llegan NULL si no hay recomendación asociada (LEFT JOIN).
+func scanRequestView(row rowScanner) (RequestView, error) {
+	var view RequestView
+	var status string
+	var movieID *int
+	var title, posterPath, reasoning *string
+
+	err := row.Scan(
+		&view.ID, &view.UserID, &status, &view.Attempts, &view.LastError, &view.CreatedAt, &view.UpdatedAt,
+		&movieID, &title, &posterPath, &reasoning,
+	)
+	if err != nil {
+		return RequestView{}, err
+	}
+	view.Status = Status(status)
+
+	// tmdb_movie_id, title y reasoning son NOT NULL en la tabla: si el JOIN
+	// encontró la fila, los tres vienen informados.
+	if movieID != nil && title != nil && reasoning != nil {
+		view.Recommendation = &Recommendation{
+			TMDBMovieID: *movieID,
+			Title:       *title,
+			PosterPath:  posterPath,
+			Reasoning:   *reasoning,
+		}
+	}
+	return view, nil
 }

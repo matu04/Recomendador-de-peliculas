@@ -41,9 +41,7 @@ Implementado y verificado hasta el momento:
   `GET /api/v1/recommendations/{request_id}` están protegidos con JWT y
   aislados por usuario. Ver la sección **Recomendaciones** más abajo.
 
-Todavía no está implementado: que el `GET` de una solicitud devuelva la
-recomendación generada, el listado de recomendaciones y el frontend
-Flutter.
+Todavía no está implementado: el frontend Flutter.
 
 ## Requisitos
 
@@ -206,6 +204,9 @@ curl -X POST http://localhost:8080/api/v1/recommendations \
 
 curl http://localhost:8080/api/v1/recommendations/<request_id> \
   -H "Authorization: Bearer <jwt>"
+
+curl http://localhost:8080/api/v1/recommendations \
+  -H "Authorization: Bearer <jwt>"
 ```
 
 `POST` no recibe body. Responde `202 Accepted` con
@@ -214,23 +215,67 @@ la solicitud queda persistida como `FAILED` (con el motivo en
 `last_error`) y la API responde `503 Service Unavailable` incluyendo el
 mismo `request_id`, para que se pueda consultar su estado igual.
 
-`GET` responde `200 OK` con:
+### Consultar una solicitud
+
+`GET /api/v1/recommendations/{request_id}` responde `200 OK` con:
 
 ```json
 {
   "request_id": "...",
   "status": "PENDING|PROCESSING|RETRYING|COMPLETED|FAILED",
-  "attempts": 0,
+  "attempts": 1,
   "last_error": null,
   "created_at": "...",
-  "updated_at": "..."
+  "updated_at": "...",
+  "recommendation": {
+    "tmdb_movie_id": 603,
+    "title": "The Matrix",
+    "poster_path": "/aOIuZAjPaRIE6CMzbazvcHuHXDc.jpg",
+    "reasoning": "..."
+  }
 }
 ```
 
-`404 Not Found` si la solicitud no existe **o** pertenece a otro
-usuario (mismo criterio que en likes: no se distingue, para no filtrar
-existencia de recursos ajenos). `400 Bad Request` si `request_id` no es
-un UUID válido.
+- `recommendation` **siempre está presente**: es `null` en cualquier
+  estado distinto de `COMPLETED`.
+- `poster_path` es relativo (como lo entrega TMDB) y puede ser `null`:
+  el cliente debe anteponer la URL base de imágenes de TMDB.
+- `404 Not Found` si la solicitud no existe **o** pertenece a otro
+  usuario (mismo criterio que en likes: no se distingue, para no filtrar
+  existencia de recursos ajenos). `400 Bad Request` si `request_id` no es
+  un UUID válido. `401` sin JWT válido.
+- Una solicitud `COMPLETED` sin recomendación viola una invariante del
+  dominio (no debería ocurrir: `Complete` guarda ambas en una sola
+  transacción): se registra en el log y la respuesta es un `500` con el
+  error genérico, sin detalles.
+
+### Historial
+
+`GET /api/v1/recommendations` devuelve las solicitudes del usuario
+autenticado, de la más reciente a la más antigua (`created_at`, con
+desempate por `id`):
+
+```json
+{ "requests": [ { "...": "mismo objeto que el GET individual" } ] }
+```
+
+- Cada ítem tiene exactamente la forma del `GET` individual, así que el
+  frontend usa un único modelo. Las solicitudes `PENDING`, `PROCESSING`,
+  `RETRYING` o `FAILED` aparecen con su estado y `recommendation: null`.
+- Sin solicitudes: `{"requests":[]}`.
+- **Límite fijo de 50** (las 50 más recientes), sin paginación: es
+  suficiente para el alcance actual. Si hiciera falta, la evolución
+  natural es paginar por cursor `(created_at, id)`.
+- Una inconsistencia aislada (`COMPLETED` sin recomendación) no hace
+  fallar el historial: ese ítem se conserva con `recommendation: null` y
+  se registra en el log.
+
+Aislamiento y consistencia: el `user_id` sale siempre del token y el
+filtro por usuario es parte de la propia consulta SQL. La solicitud y su
+recomendación se leen con **una sola consulta** (`LEFT JOIN`, sin N+1),
+así que siempre son coherentes entre sí; como `recommendations.request_id`
+es único, no hay duplicados, y la recomendación solo se une cuando la
+solicitud está `COMPLETED`.
 
 ### Procesamiento de una solicitud
 

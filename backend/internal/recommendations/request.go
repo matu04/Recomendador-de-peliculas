@@ -37,3 +37,11 @@ type Recommendation struct {
 	PosterPath  *string
 	Reasoning   string
 }
+
+// RequestView es lo que se expone al consultar una solicitud: la solicitud y,
+// solo si está COMPLETED, su recomendación persistida. Recommendation es nil
+// para cualquier otro estado.
+type RequestView struct {
+	Request
+	Recommendation *Recommendation
+}

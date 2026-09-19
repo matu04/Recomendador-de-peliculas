@@ -12,10 +12,21 @@ import (
 // se pudo encolar en Redis. La solicitud queda marcada FAILED.
 var ErrEnqueueFailed = errors.New("no se pudo encolar la solicitud")
 
+// ErrInconsistentState indica una violación de la invariante del dominio: una
+// solicitud COMPLETED sin su recomendación. Complete las persiste en una sola
+// transacción, así que solo podría ocurrir por corrupción o manipulación
+// manual. El detalle es interno: nunca se expone al cliente.
+var ErrInconsistentState = errors.New("solicitud COMPLETED sin recomendación")
+
+// historyLimit es el máximo de solicitudes que devuelve el historial. Es fijo y
+// documentado: para este alcance no hace falta paginación.
+const historyLimit = 50
+
 type serviceRepository interface {
 	Create(ctx context.Context, userID uuid.UUID) (Request, error)
 	MarkFailed(ctx context.Context, id uuid.UUID, lastError string) (bool, error)
-	GetByIDForUser(ctx context.Context, id, userID uuid.UUID) (Request, error)
+	GetByIDForUser(ctx context.Context, id, userID uuid.UUID) (RequestView, error)
+	ListByUser(ctx context.Context, userID uuid.UUID, limit int) ([]RequestView, error)
 }
 
 type serviceQueue interface {
@@ -52,6 +63,39 @@ func (s *Service) CreateRequest(ctx context.Context, userID uuid.UUID) (Request,
 	return req, nil
 }
 
-func (s *Service) GetStatus(ctx context.Context, userID, requestID uuid.UUID) (Request, error) {
-	return s.repo.GetByIDForUser(ctx, requestID, userID)
+// GetRequest devuelve la solicitud del usuario con su recomendación si está
+// COMPLETED. Una solicitud COMPLETED sin recomendación viola la invariante del
+// dominio: se loguea y se devuelve ErrInconsistentState (el handler responde un
+// 500 genérico).
+func (s *Service) GetRequest(ctx context.Context, userID, requestID uuid.UUID) (RequestView, error) {
+	view, err := s.repo.GetByIDForUser(ctx, requestID, userID)
+	if err != nil {
+		return RequestView{}, err
+	}
+	if violatesInvariant(view) {
+		log.Printf("inconsistencia: la solicitud %s está COMPLETED pero no tiene recomendación", view.ID)
+		return RequestView{}, ErrInconsistentState
+	}
+	return view, nil
+}
+
+// ListRequests devuelve el historial del usuario, de la más reciente a la más
+// antigua, hasta historyLimit. Una inconsistencia aislada (COMPLETED sin
+// recomendación) no hace fallar la colección: el ítem se conserva con
+// recommendation null y se loguea.
+func (s *Service) ListRequests(ctx context.Context, userID uuid.UUID) ([]RequestView, error) {
+	views, err := s.repo.ListByUser(ctx, userID, historyLimit)
+	if err != nil {
+		return nil, err
+	}
+	for _, view := range views {
+		if violatesInvariant(view) {
+			log.Printf("inconsistencia: la solicitud %s está COMPLETED pero no tiene recomendación", view.ID)
+		}
+	}
+	return views, nil
+}
+
+func violatesInvariant(view RequestView) bool {
+	return view.Status == StatusCompleted && view.Recommendation == nil
 }
