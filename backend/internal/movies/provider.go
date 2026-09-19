@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -30,6 +32,10 @@ var ErrUpstream = errors.New("error consultando TMDB")
 // Reintentar no lo arregla. Cualquier ErrUpstream sin este marcador
 // (timeout, red, 429, 5xx, respuesta ilegible) se considera temporal.
 var ErrUpstreamPermanent = errors.New("rechazo definitivo de TMDB")
+
+// ErrMovieNotFound se envuelve junto con ErrUpstream cuando TMDB responde 404
+// (no existe una película con ese id).
+var ErrMovieNotFound = errors.New("película no encontrada")
 
 // tmdbResponse es la forma cruda de la respuesta de TMDB para
 // /movie/popular y /search/movie. Solo se leen los campos que interesan.
@@ -56,6 +62,13 @@ type TMDBProvider struct {
 
 func NewTMDBProvider(accessToken string) *TMDBProvider {
 	return newTMDBProvider(accessToken, defaultTMDBBaseURL, &http.Client{Timeout: providerTimeout})
+}
+
+// NewTMDBProviderWithBaseURL apunta el proveedor a otra URL base. Existe SOLO para
+// pruebas con un servidor de TMDB falso (ver docker-compose.fake.yml); en uso
+// real siempre se usa NewTMDBProvider.
+func NewTMDBProviderWithBaseURL(accessToken, baseURL string) *TMDBProvider {
+	return newTMDBProvider(accessToken, strings.TrimRight(baseURL, "/"), &http.Client{Timeout: providerTimeout})
 }
 
 func newTMDBProvider(accessToken, baseURL string, client *http.Client) *TMDBProvider {
@@ -153,6 +166,90 @@ func (p *TMDBProvider) Genres(ctx context.Context, tmdbLanguage string) ([]Genre
 	return parsed.Genres, nil
 }
 
+// tmdbVideo es un video de la ficha (solo lo que se lee).
+type tmdbVideo struct {
+	Key      string `json:"key"`
+	Name     string `json:"name"`
+	Site     string `json:"site"`
+	Type     string `json:"type"`
+	Official bool   `json:"official"`
+}
+
+// youtubeKey: los ids de YouTube son alfanuméricos con guiones; se valida para
+// que la clave nunca pueda romper el enlace que arma el cliente.
+var youtubeKey = regexp.MustCompile(`^[A-Za-z0-9_-]{6,20}$`)
+
+// Detail devuelve la ficha de una película en el idioma indicado (etiqueta de
+// TMDB, por ejemplo "es-ES"), con su tráiler si existe. Una sola llamada a TMDB
+// (append_to_response=videos).
+func (p *TMDBProvider) Detail(ctx context.Context, id int, tmdbLanguage string) (MovieDetail, error) {
+	var parsed struct {
+		ID          int     `json:"id"`
+		Title       string  `json:"title"`
+		Overview    string  `json:"overview"`
+		PosterPath  *string `json:"poster_path"`
+		ReleaseDate string  `json:"release_date"`
+		Runtime     *int    `json:"runtime"`
+		Genres      []Genre `json:"genres"`
+		Videos      struct {
+			Results []tmdbVideo `json:"results"`
+		} `json:"videos"`
+	}
+	query := url.Values{
+		"language":               {tmdbLanguage},
+		"append_to_response":     {"videos"},
+		"include_video_language": {videoLanguages(tmdbLanguage)},
+	}
+	if err := p.getJSON(ctx, "/movie/"+strconv.Itoa(id), query, &parsed); err != nil {
+		return MovieDetail{}, err
+	}
+
+	detail := MovieDetail{
+		ID:          parsed.ID,
+		Title:       parsed.Title,
+		Overview:    parsed.Overview,
+		ReleaseDate: parsed.ReleaseDate,
+		Genres:      parsed.Genres,
+		Trailer:     pickTrailer(parsed.Videos.Results),
+	}
+	if parsed.PosterPath != nil {
+		detail.PosterPath = *parsed.PosterPath
+	}
+	if parsed.Runtime != nil {
+		detail.Runtime = *parsed.Runtime
+	}
+	if detail.Genres == nil {
+		detail.Genres = []Genre{}
+	}
+	return detail, nil
+}
+
+// videoLanguages: videos en el idioma pedido, en inglés y sin idioma, para que
+// una película sin tráiler doblado igual muestre el original.
+func videoLanguages(tmdbLanguage string) string {
+	base, _, _ := strings.Cut(tmdbLanguage, "-")
+	return base + ",en,null"
+}
+
+// pickTrailer elige el tráiler de YouTube: primero uno oficial; si no hay,
+// cualquier tráiler. Devuelve nil si no hay ninguno utilizable.
+func pickTrailer(videos []tmdbVideo) *Trailer {
+	var fallback *Trailer
+	for _, v := range videos {
+		if v.Site != "YouTube" || v.Type != "Trailer" || !youtubeKey.MatchString(v.Key) {
+			continue
+		}
+		trailer := &Trailer{Site: v.Site, Key: v.Key, Name: v.Name}
+		if v.Official {
+			return trailer
+		}
+		if fallback == nil {
+			fallback = trailer
+		}
+	}
+	return fallback
+}
+
 // getJSON hace la petición GET y decodifica el JSON en out. Todos los errores
 // envuelven ErrUpstream; los rechazos definitivos además ErrUpstreamPermanent
 // (ver isPermanentStatus).
@@ -173,6 +270,9 @@ func (p *TMDBProvider) getJSON(ctx context.Context, path string, query url.Value
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusNotFound {
+			return fmt.Errorf("%w: status 404: %w: %w", ErrUpstream, ErrUpstreamPermanent, ErrMovieNotFound)
+		}
 		if isPermanentStatus(resp.StatusCode) {
 			return fmt.Errorf("%w: status %d: %w", ErrUpstream, resp.StatusCode, ErrUpstreamPermanent)
 		}

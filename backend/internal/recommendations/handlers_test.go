@@ -17,6 +17,7 @@ import (
 type fakeService struct {
 	createResult Request
 	createErr    error
+	createParams RequestParams
 
 	getResult RequestView
 	getErr    error
@@ -31,7 +32,8 @@ type fakeService struct {
 	listCalls  int
 }
 
-func (f *fakeService) CreateRequest(ctx context.Context, userID uuid.UUID) (Request, error) {
+func (f *fakeService) CreateRequest(ctx context.Context, userID uuid.UUID, params RequestParams) (Request, error) {
+	f.createParams = params
 	return f.createResult, f.createErr
 }
 
@@ -541,3 +543,69 @@ func TestListRequestsHandler_WithoutToken_Unauthorized(t *testing.T) {
 type errNonSentinel string
 
 func (e errNonSentinel) Error() string { return string(e) }
+
+func postCreate(t *testing.T, svc *fakeService, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	handler, secret, userID := authenticated(t, CreateRequestHandler(svc))
+	req := withBearer(httptest.NewRequest(http.MethodPost, "/api/v1/recommendations", strings.NewReader(body)), secret, userID)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestCreateRequestHandler_ReadsOptionalParams(t *testing.T) {
+	svc := &fakeService{createResult: Request{ID: uuid.New(), Status: StatusPending}}
+
+	rec := postCreate(t, svc, `{"mood":"tense","duration":"short","note":"sin violencia","locale":"en"}`)
+
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("esperado 202, fue %d: %s", rec.Code, rec.Body.String())
+	}
+	want := RequestParams{Mood: "tense", Duration: "short", Note: "sin violencia", Locale: "en"}
+	if svc.createParams != want {
+		t.Fatalf("parámetros inesperados: %+v", svc.createParams)
+	}
+}
+
+func TestCreateRequestHandler_EmptyOrMissingBodyMeansNoParams(t *testing.T) {
+	for name, body := range map[string]string{"sin body": "", "solo espacios": "  \n", "objeto vacío": "{}"} {
+		svc := &fakeService{createResult: Request{ID: uuid.New(), Status: StatusPending}}
+
+		rec := postCreate(t, svc, body)
+
+		if rec.Code != http.StatusAccepted || svc.createParams != (RequestParams{}) {
+			t.Errorf("%s: esperado 202 sin parámetros, fue %d con %+v", name, rec.Code, svc.createParams)
+		}
+	}
+}
+
+func TestCreateRequestHandler_MalformedBodiesAreRejectedBeforeReachingTheService(t *testing.T) {
+	cases := map[string]string{
+		"no es JSON":        `no es json`,
+		"campo desconocido": `{"mood":"fun","user_id":"otro"}`,
+		"tipo incorrecto":   `{"mood":42}`,
+		"body enorme":       `{"note":"` + strings.Repeat("a", maxCreateBodyBytes) + `"}`,
+	}
+	for name, body := range cases {
+		svc := &fakeService{createResult: Request{ID: uuid.New()}}
+
+		rec := postCreate(t, svc, body)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: esperado 400, fue %d", name, rec.Code)
+		}
+		if svc.createParams != (RequestParams{}) {
+			t.Errorf("%s: un body inválido no debe llegar al servicio", name)
+		}
+	}
+}
+
+func TestCreateRequestHandler_InvalidParams_Maps400WithReason(t *testing.T) {
+	svc := &fakeService{createErr: invalidParams("ánimo no soportado")}
+
+	rec := postCreate(t, svc, `{"mood":"x"}`)
+
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "ánimo no soportado") {
+		t.Fatalf("esperado 400 con el motivo, fue %d: %s", rec.Code, rec.Body.String())
+	}
+}

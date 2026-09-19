@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../core/api/api_client.dart';
+import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/app_card.dart';
 import '../../l10n/app_localizations.dart';
 
 /// Formulario compartido por login y registro: dos campos, validación local
@@ -69,91 +71,120 @@ class _AuthFormState extends State<AuthForm> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final text = Theme.of(context).textTheme;
     return Scaffold(
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 400),
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: AutofillGroup(
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          widget.title,
-                          style: Theme.of(context).textTheme.headlineSmall,
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: RadialGradient(
+            center: Alignment(0, -0.6),
+            radius: 1.2,
+            colors: [Color(0xFF12304A), AppColors.background],
+          ),
+        ),
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(AppSpacing.xl),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(
+                        Icons.movie_filter_rounded,
+                        color: AppColors.primary,
+                        size: 30,
+                      ),
+                      const SizedBox(width: AppSpacing.sm),
+                      Text(
+                        l10n.appBrand,
+                        style: text.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
                         ),
-                        const SizedBox(height: 24),
-                        TextFormField(
-                          key: const Key('username_field'),
-                          controller: _username,
-                          decoration: InputDecoration(
-                            labelText: l10n.usernameLabel,
-                          ),
-                          autofillHints: const [AutofillHints.username],
-                          textInputAction: TextInputAction.next,
-                          validator: (value) {
-                            final length = (value ?? '').trim().length;
-                            return length < 3 || length > 32
-                                ? l10n.validationUsernameLength
-                                : null;
-                          },
-                        ),
-                        const SizedBox(height: 16),
-                        TextFormField(
-                          key: const Key('password_field'),
-                          controller: _password,
-                          decoration: InputDecoration(
-                            labelText: l10n.passwordLabel,
-                          ),
-                          obscureText: true,
-                          autofillHints: const [AutofillHints.password],
-                          onFieldSubmitted: (_) => _submit(),
-                          validator: (value) {
-                            final length = (value ?? '').length;
-                            return length < 8 || length > 128
-                                ? l10n.validationPasswordLength
-                                : null;
-                          },
-                        ),
-                        if (_error != null) ...[
-                          const SizedBox(height: 16),
-                          Text(
-                            _error!,
-                            key: const Key('form_error'),
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.error,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.xl),
+                  AppCard(
+                    elevated: true,
+                    padding: const EdgeInsets.all(AppSpacing.xxl),
+                    child: AutofillGroup(
+                      child: Form(
+                        key: _formKey,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(widget.title, style: text.headlineSmall),
+                            const SizedBox(height: AppSpacing.xl),
+                            TextFormField(
+                              key: const Key('username_field'),
+                              controller: _username,
+                              decoration: InputDecoration(
+                                labelText: l10n.usernameLabel,
+                              ),
+                              autofillHints: const [AutofillHints.username],
+                              textInputAction: TextInputAction.next,
+                              validator: (value) {
+                                final length = (value ?? '').trim().length;
+                                return length < 3 || length > 32
+                                    ? l10n.validationUsernameLength
+                                    : null;
+                              },
                             ),
-                          ),
-                        ],
-                        const SizedBox(height: 24),
-                        FilledButton(
-                          key: const Key('submit_button'),
-                          onPressed: _submitting ? null : _submit,
-                          child: _submitting
-                              ? const SizedBox(
-                                  height: 20,
-                                  width: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : Text(widget.submitLabel),
+                            const SizedBox(height: AppSpacing.lg),
+                            TextFormField(
+                              key: const Key('password_field'),
+                              controller: _password,
+                              decoration: InputDecoration(
+                                labelText: l10n.passwordLabel,
+                              ),
+                              obscureText: true,
+                              autofillHints: const [AutofillHints.password],
+                              onFieldSubmitted: (_) => _submit(),
+                              validator: (value) {
+                                final length = (value ?? '').length;
+                                return length < 8 || length > 128
+                                    ? l10n.validationPasswordLength
+                                    : null;
+                              },
+                            ),
+                            if (_error != null) ...[
+                              const SizedBox(height: AppSpacing.lg),
+                              Text(
+                                _error!,
+                                key: const Key('form_error'),
+                                style: const TextStyle(color: AppColors.error),
+                              ),
+                            ],
+                            const SizedBox(height: AppSpacing.xl),
+                            FilledButton(
+                              key: const Key('submit_button'),
+                              onPressed: _submitting ? null : _submit,
+                              child: _submitting
+                                  ? const SizedBox(
+                                      height: 20,
+                                      width: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : Text(widget.submitLabel),
+                            ),
+                            const SizedBox(height: AppSpacing.xs),
+                            TextButton(
+                              onPressed: widget.onSwitch,
+                              child: Text(widget.switchLabel),
+                            ),
+                          ],
                         ),
-                        TextButton(
-                          onPressed: widget.onSwitch,
-                          child: Text(widget.switchLabel),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
+                ],
               ),
             ),
           ),

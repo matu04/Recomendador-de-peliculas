@@ -12,6 +12,11 @@ type fakeProvider struct {
 	genresLanguage string
 	genresResult   []Genre
 	genresErr      error
+	detailCalls    int
+	detailID       int
+	detailLanguage string
+	detailResult   MovieDetail
+	detailErr      error
 
 	popularCalledWith int
 	searchCalledWith  struct {
@@ -26,6 +31,12 @@ func (f *fakeProvider) Genres(ctx context.Context, tmdbLanguage string) ([]Genre
 	f.genresCalls++
 	f.genresLanguage = tmdbLanguage
 	return f.genresResult, f.genresErr
+}
+
+func (f *fakeProvider) Detail(ctx context.Context, id int, tmdbLanguage string) (MovieDetail, error) {
+	f.detailCalls++
+	f.detailID, f.detailLanguage = id, tmdbLanguage
+	return f.detailResult, f.detailErr
 }
 
 func (f *fakeProvider) Popular(ctx context.Context, page int) (PagedResult, error) {
@@ -208,5 +219,36 @@ func TestService_Genres_UpstreamErrorWithoutCache_IsReturned(t *testing.T) {
 
 	if !errors.Is(err, ErrUpstream) {
 		t.Fatalf("se esperaba ErrUpstream, fue %v", err)
+	}
+}
+
+func TestService_Detail_MapsLanguageAndPassesID(t *testing.T) {
+	provider := &fakeProvider{detailResult: MovieDetail{ID: 603}}
+
+	detail, err := NewService(provider).Detail(context.Background(), 603, "en")
+
+	if err != nil || detail.ID != 603 || provider.detailID != 603 || provider.detailLanguage != "en-US" {
+		t.Fatalf("resultado inesperado: %+v, %v (id=%d, idioma=%q)", detail, err, provider.detailID, provider.detailLanguage)
+	}
+	NewService(provider).Detail(context.Background(), 1, "")
+	if provider.detailLanguage != "es-ES" {
+		t.Fatalf("sin idioma se usa español, fue %q", provider.detailLanguage)
+	}
+}
+
+func TestService_Detail_InvalidInput_DoesNotCallTheProvider(t *testing.T) {
+	provider := &fakeProvider{}
+	svc := NewService(provider)
+
+	for _, id := range []int{0, -5} {
+		if _, err := svc.Detail(context.Background(), id, "es"); !errors.Is(err, ErrInvalidMovieID) {
+			t.Errorf("id %d: se esperaba ErrInvalidMovieID, fue %v", id, err)
+		}
+	}
+	if _, err := svc.Detail(context.Background(), 1, "fr"); !errors.Is(err, ErrInvalidLanguage) {
+		t.Errorf("idioma inválido: %v", err)
+	}
+	if provider.detailCalls != 0 {
+		t.Fatalf("no debe llamar a TMDB con entradas inválidas (%d llamadas)", provider.detailCalls)
 	}
 }

@@ -42,7 +42,7 @@ void main() {
       await login(tester);
 
       expect(find.text('Hola, mateo'), findsOneWidget);
-      expect(find.text('5 películas favoritas'), findsOneWidget);
+      expect(find.text('Pídenos una recomendación'), findsOneWidget);
       expect(find.text('Inicio'), findsWidgets);
       expect(find.text('Mi perfil'), findsWidgets);
       expect(api.calls, contains('GET /api/v1/me'));
@@ -97,6 +97,8 @@ void main() {
 
       await tester.tap(find.text('Mi perfil').first);
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('profile_settings_button')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('logout_button')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('logout_button')));
@@ -145,11 +147,13 @@ void main() {
       await tester.tap(find.text('Mi perfil').first);
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byKey(const Key('profile_settings_button')));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('English'));
       await tester.pumpAndSettle();
 
       expect(find.text('Sign out'), findsOneWidget);
-      expect(find.text('My profile'), findsWidgets);
+      expect(find.text('Language'), findsOneWidget);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('settings.locale'), 'en');
     },
@@ -185,4 +189,33 @@ void main() {
 
     expect(find.text('Hola, mateo'), findsOneWidget);
   });
+
+  testWidgets(
+    'recargar sobre Mi perfil vuelve a Mi perfil una vez cargado el estado',
+    (tester) async {
+      tester.platformDispatcher.defaultRouteNameTestValue = '/profile';
+      addTearDown(tester.platformDispatcher.clearDefaultRouteNameTestValue);
+
+      await pumpApp(tester, completedUser(), loggedIn: true);
+
+      expect(find.byKey(const Key('profile_header')), findsOneWidget);
+      expect(find.byKey(const Key('recommendation_form')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'recargar sobre Mi perfil con el onboarding pendiente lleva al onboarding',
+    (tester) async {
+      tester.platformDispatcher.defaultRouteNameTestValue = '/profile';
+      addTearDown(tester.platformDispatcher.clearDefaultRouteNameTestValue);
+
+      await pumpApp(
+        tester,
+        FakeApi(hasPreferences: true, favoriteIds: const [603]),
+        loggedIn: true,
+      );
+
+      expect(find.text('Paso 2 de 2'), findsOneWidget);
+    },
+  );
 }

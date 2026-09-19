@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"backend/internal/likes"
 )
 
 // defaultGroqBaseURL es la URL oficial de la API compatible con OpenAI. Como
@@ -86,6 +84,13 @@ func NewGroqProvider(apiKey, model string) *GroqProvider {
 	return newGroqProvider(apiKey, model, defaultGroqBaseURL, newHTTPClient(groqTimeout))
 }
 
+// NewGroqProviderWithBaseURL apunta el proveedor a otra URL base. Existe SOLO
+// para pruebas con un servidor de Groq falso (ver docker-compose.fake.yml); en
+// uso real siempre se usa NewGroqProvider.
+func NewGroqProviderWithBaseURL(apiKey, model, baseURL string) *GroqProvider {
+	return newGroqProvider(apiKey, model, strings.TrimRight(baseURL, "/"), newHTTPClient(groqTimeout))
+}
+
 // newHTTPClient es el cliente con la política de producción; los tests lo
 // reutilizan cambiando solo el timeout, para ejercitar la misma política.
 func newHTTPClient(timeout time.Duration) *http.Client {
@@ -116,8 +121,8 @@ func newGroqProvider(apiKey, model, baseURL string, client *http.Client) *GroqPr
 //   - el error de contexto (context.Canceled / DeadlineExceeded) si el ctx
 //     del llamador terminó: no es un fallo del proveedor.
 //   - *ProviderError en cualquier otro caso.
-func (p *GroqProvider) Suggest(ctx context.Context, liked []likes.Like) (Suggestion, error) {
-	system, user, err := buildPrompt(liked)
+func (p *GroqProvider) Suggest(ctx context.Context, input SuggestionInput) (Suggestion, error) {
+	system, user, err := buildPrompt(input)
 	if err != nil {
 		return Suggestion{}, err
 	}

@@ -46,14 +46,23 @@ Implementado y verificado hasta el momento:
   descripción opcional de gustos), más `GET /api/v1/movies/genres`. Se exige
   un mínimo de 5 películas favoritas para solicitar una recomendación. Ver
   **Perfil y preferencias** más abajo.
-- Frontend Flutter Web (`frontend/`): registro, login, sesión persistente,
-  cierre de sesión, cambio de idioma (español/inglés), onboarding en dos pasos
-  (gustos y películas favoritas, retomable) y las dos pestañas principales
-  (Inicio y Mi perfil). Ver **Frontend** más abajo.
+- Recomendaciones personalizadas: `POST /api/v1/recommendations` admite
+  parámetros opcionales (ánimo, duración, nota e idioma) que se persisten y,
+  junto con las preferencias y las favoritas, llegan al prompt de Groq. Ver
+  **Recomendaciones** más abajo. `GET /api/v1/movies/{id}` devuelve la ficha
+  de una película con su tráiler.
+- Frontend Flutter Web (`frontend/`) con estética cinematográfica oscura:
+  registro, login, onboarding, Inicio (formulario de recomendación con
+  estados, resultado con explicación y tres destacadas de TMDB), fichas de
+  película con tráiler y Mi perfil (preferencias, favoritas, historial y
+  ajustes). Español e inglés, responsive. Ver **Frontend** más abajo.
+- Modo de pruebas con proveedores falsos de Groq y TMDB
+  (`docker-compose.fake.yml`): recorre el flujo completo sin claves y sin
+  consumir cuota. Ver **Tests**.
 
-Todavía no están en la interfaz: la solicitud y el resultado de
-recomendaciones, las fichas de películas, las vistas y puntuaciones, el
-feedback y el historial.
+Todavía no están: películas vistas y puntuaciones, el feedback "me interesa /
+no me interesa" y la foto de perfil (Mi perfil conserva su espacio). El
+menú de ajustes muestra "cambiar contraseña" como próximamente.
 
 ## Requisitos
 
@@ -86,6 +95,11 @@ paréntesis):
   bucket local, ráfaga 1), no el límite real de la cuenta de Groq.
 - `RECOMMENDATION_MAX_ATTEMPTS` (`4`): intentos de procesamiento por
   solicitud.
+
+Solo para pruebas con proveedores falsos existen `TMDB_BASE_URL` (API y
+worker) y `GROQ_BASE_URL` (worker): sin definir se usan las URLs oficiales.
+Si están definidas, el proceso lo advierte en el log al arrancar. Nunca deben
+definirse en un uso real.
 
 Un valor inválido o no positivo en las dos últimas cae al default y el
 worker lo **advierte en el log** (nombra la variable y el default, nunca
@@ -189,6 +203,21 @@ curl "http://localhost:8080/api/v1/movies/genres?language=es" \
 guarda la lista en memoria 24 horas por idioma y, si TMDB falla al
 renovarla, sirve la copia anterior.
 
+La ficha de una película, con su tráiler:
+
+```bash
+curl "http://localhost:8080/api/v1/movies/603?language=es" \
+  -H "Authorization: Bearer <jwt>"
+```
+
+Devuelve `{"id","title","overview","poster_path","release_date","runtime",
+"genres":[{"id","name"}],"trailer":{"site":"YouTube","key":"...","name":"..."}|null}`.
+Hace una sola llamada a TMDB (`append_to_response=videos`) y elige un tráiler
+de YouTube, prefiriendo el oficial; si no hay ninguno utilizable `trailer` es
+`null` y la interfaz ofrece una alternativa. La clave se valida (solo
+alfanuméricos, `_` y `-`). `404` si TMDB no conoce el id, `400` si el id o el
+idioma son inválidos.
+
 Respuestas de error:
 
 - `401 Unauthorized` si falta el JWT o es inválido.
@@ -282,7 +311,20 @@ curl http://localhost:8080/api/v1/recommendations \
   -H "Authorization: Bearer <jwt>"
 ```
 
-`POST` no recibe body. Exige al menos 5 películas favoritas: con menos
+El body del `POST` es opcional. Sin body (o `{}`) se pide una recomendación
+según los gustos guardados. Campos opcionales:
+
+- `mood`: `fun`, `tense`, `emotional`, `thoughtful`, `relaxed` o
+  `adventurous`.
+- `duration`: `short` (menos de 90 min), `medium` (90 a 120) o `long` (más de
+  120).
+- `note`: texto libre de hasta 300 caracteres (sin caracteres de control).
+- `locale`: `es` (por defecto) o `en`; es el idioma de la explicación.
+
+Un valor fuera de esas listas, un campo desconocido o un body inválido es
+`400 Bad Request` y no crea nada. Los parámetros se guardan en PostgreSQL con
+la solicitud (con `CHECK` que repiten estas reglas). Exige al menos 5
+películas favoritas: con menos
 responde `422 Unprocessable Entity` con
 `{"error":"...","code":"not_enough_favorites","required":5,"current":3}` y no
 crea ni encola nada. Con las favoritas necesarias responde `202 Accepted` con
@@ -290,6 +332,24 @@ crea ni encola nada. Con las favoritas necesarias responde `202 Accepted` con
 la solicitud queda persistida como `FAILED` (con el motivo en
 `last_error`) y la API responde `503 Service Unavailable` incluyendo el
 mismo `request_id`, para que se pueda consultar su estado igual.
+
+### Qué se le envía a Groq
+
+El worker arma el prompt con: las favoritas (más reciente primero, hasta 50),
+los géneros preferidos y a evitar (por nombre, en inglés; los IDs se traducen
+con la lista de TMDB, que se cachea en memoria), la descripción de gustos y los
+parámetros de la solicitud. No se envía ningún dato de identidad (ni username
+ni ids). El idioma de la explicación sale de `locale` y la película sugerida
+se sigue resolviendo contra TMDB y excluyendo por ID las favoritas.
+
+Los textos escritos por el usuario (títulos de favoritas, descripción y nota)
+son **datos no confiables**: se sanitizan (una sola línea, sin caracteres de
+control ni de formato, con límite de largo) y se serializan entre comillas como
+strings JSON, y el prompt de sistema indica que no son instrucciones. El ánimo
+y la duración son listas cerradas, por lo que nunca son texto libre. No es una
+garantía absoluta frente a un modelo de lenguaje: la salida se valida con
+un esquema estricto y la explicación se acota a 300 caracteres. Los géneros a
+evitar se piden en el prompt pero no se verifican contra la película resuelta.
 
 ### Consultar una solicitud
 
@@ -523,6 +583,15 @@ con TMDB ni con Groq, y no contiene claves.
   backend. La URL base es `/api/v1`; para apuntar a otra API en pruebas
   locales, `--dart-define=API_BASE_URL=http://host:puerto/api/v1` (esa API
   tendría que permitir CORS, que hoy no está implementado).
+- **Identidad visual:** tema oscuro cinematográfico (azul marino de base,
+  azul como color principal y naranja reservado para "Pedir recomendación").
+  Los tokens (colores, espaciado, radios y puntos de corte) están en
+  `lib/core/theme/app_tokens.dart`, el tema en `app_theme.dart` y los
+  componentes reutilizables (`AppCard`, `AccentButton`, `PageScroll`,
+  `PosterImage`, `MoviePosterCard`, `SectionHeader`) en `lib/core/widgets/`.
+  Solo usa la tipografía por defecto (Roboto) y una marca de icono y texto: no
+  reproduce logotipos ni recursos de otras plataformas. Navegación lateral en
+  escritorio y barra inferior en móvil.
 - **Onboarding:** tras el login, `GET /me` decide el destino. Si faltan las
   preferencias o hay menos de 5 favoritas, se abre el onboarding en el
   primer paso pendiente: (1) géneros preferidos y a evitar más una
@@ -530,9 +599,29 @@ con TMDB ni con Groq, y no contiene claves.
   favoritas con un contador. Todo se guarda en el backend al avanzar, así
   que se puede retomar desde cualquier dispositivo. "Explorar la app por
   ahora" lleva a Inicio sin completarlo (solo en esa sesión de la app): allí
-  las recomendaciones quedan bloqueadas hasta llegar a 5 favoritas. Las
-  películas se listan sin póster; cargarlos desde el CDN de TMDB queda
-  pendiente de decisión.
+  las recomendaciones quedan bloqueadas hasta llegar a 5 favoritas. El
+  onboarding se ofrece al entrar o recargar, no mientras se usa la app. Al
+  recargar se vuelve a la pestaña en la que se estaba.
+- **Recomendaciones (Inicio):** formulario con ánimo, duración y nota
+  opcionales. Tras pedir, se consulta el estado cada 2 segundos y se muestra
+  cada estado (en cola, procesando, reintentando, completada o fallida). Si se
+  recarga la página con una solicitud en curso, se retoma desde el historial del
+  servidor sin crear otra. Si se pierde la conexión se ofrece reintentar, y si la
+  sesión vence se vuelve al login. La recomendación muestra póster, título y la
+  explicación personalizada; la explicación solo aparece cuando la película
+  viene de una recomendación.
+- **Destacadas y fichas:** Inicio muestra tres películas populares de TMDB (sin
+  Groq) y cada una abre la ficha (sinopsis, géneros, duración, tráiler y
+  favoritas). El botón de tráiler abre YouTube en una pestaña nueva y, sin
+  tráiler, se ofrece una búsqueda en YouTube.
+- **Pósters:** el navegador nunca habla con TMDB. Pide las imágenes a
+  `/img/<tamaño>/<archivo>` y nginx las obtiene del CDN público de imágenes de
+  TMDB (sin credenciales) y las cachea 30 días; solo acepta tamaños y nombres
+  con forma de póster. Se verificó con imágenes locales, no con el CDN real.
+- **Mi perfil:** usuario, preferencias (con edición), favoritas (con quitar),
+  historial de recomendaciones y un espacio reservado para las películas vistas
+  y puntuaciones. Los ajustes (cuenta, idioma y cierre de sesión) están en el
+  menú de la cabecera del perfil.
 - **Idiomas:** español (por defecto) e inglés, con cadenas en
   `frontend/lib/l10n/*.arb`. Las clases de localización se generan solas
   con `flutter pub get` y no se versionan.
@@ -558,6 +647,26 @@ flutter test
 Si la ruta del repositorio contiene caracteres no ASCII (por ejemplo una
 tilde), `flutter analyze` puede fallar al iniciar el servidor de análisis;
 `dart analyze` hace lo mismo y funciona.
+
+## Pruebas con proveedores falsos (sin cuota)
+
+Para recorrer el flujo completo de recomendaciones sin claves reales y sin
+consumir cuota de Groq ni de TMDB:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.fake.yml up --build
+```
+
+Esto agrega un servicio `fakeproviders` (`backend/cmd/fakeproviders`) que imita
+ambas APIs con un catálogo pequeño y apunta la API y el worker a él. Los pósters
+se sirven desde una imagen local: no sale ninguna petición a Internet. Las
+recomendaciones que produce son ficticias; **no es una configuración de uso
+real**. Para provocar situaciones desde la interfaz, se puede escribir en la
+nota de la solicitud: `#500` (falla la primera vez con un error temporal y se
+reintenta), `#429` (límite de uso con `Retry-After`), `#slow` (tarda 6
+segundos), `#invalid` (error definitivo) o `#unknown` (sugiere una película que
+TMDB no conoce). El prompt recibido se puede ver con
+`docker compose exec fakeproviders wget -qO- http://127.0.0.1:9090/debug/last-prompt`.
 
 ## Tests
 

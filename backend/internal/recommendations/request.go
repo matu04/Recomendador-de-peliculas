@@ -26,6 +26,9 @@ type Request struct {
 	LastError *string
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// Params son los parámetros con que se pidió. Solo se cargan al crear y al
+	// reclamar la solicitud (los necesita el worker); las vistas no los leen.
+	Params RequestParams
 }
 
 // Recommendation es el resultado final de una request: snapshot mínimo de

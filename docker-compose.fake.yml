@@ -1,0 +1,47 @@
+# SOLO PARA PRUEBAS. Se usa junto con el compose principal:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.fake.yml up --build
+#
+# Levanta un servidor que imita a Groq y a TMDB (backend/cmd/fakeproviders) y
+# apunta la API y el worker a él: el recorrido completo de recomendaciones
+# funciona sin claves reales y SIN consumir cuota de ningún servicio. Las
+# recomendaciones que produce son ficticias: no es una configuración de uso real.
+#
+# Los pósters se sirven desde una imagen local (no se pide nada a Internet).
+services:
+  fakeproviders:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: fakeproviders
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:9090/debug/last-prompt"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api:
+    environment:
+      TMDB_ACCESS_TOKEN: fake-token
+      TMDB_BASE_URL: http://fakeproviders:9090/3
+    depends_on:
+      fakeproviders:
+        condition: service_healthy
+
+  worker:
+    environment:
+      TMDB_ACCESS_TOKEN: fake-token
+      GROQ_API_KEY: fake-key
+      TMDB_BASE_URL: http://fakeproviders:9090/3
+      GROQ_BASE_URL: http://fakeproviders:9090/openai/v1
+      # Las pruebas piden varias recomendaciones seguidas: sin este ajuste el límite
+      # local (10 por minuto, ráfaga 1) las espaciaría 6 segundos.
+      GROQ_RATE_PER_MINUTE: 600
+    depends_on:
+      fakeproviders:
+        condition: service_healthy
+
+  frontend:
+    volumes:
+      - ./frontend/test-fixtures/images.fake.conf:/etc/nginx/snippets/images.conf:ro
+      - ./frontend/test-fixtures/poster.png:/usr/share/nginx/fake/poster.png:ro

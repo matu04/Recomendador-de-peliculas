@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api/api_client.dart';
+import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/app_card.dart';
 import '../../l10n/app_localizations.dart';
 import '../me/me_controller.dart';
 import '../movies/movie.dart';
@@ -11,10 +13,18 @@ import '../preferences/preferences_repository.dart';
 
 /// Paso 1: géneros que gustan, géneros a evitar y descripción libre opcional.
 class GenresStep extends ConsumerStatefulWidget {
-  const GenresStep({super.key, required this.onSaved, required this.onExplore});
+  const GenresStep({
+    super.key,
+    required this.onSaved,
+    required this.onExplore,
+    this.showExplore = true,
+  });
 
   final VoidCallback onSaved;
   final VoidCallback onExplore;
+
+  /// Al editar las preferencias desde Mi perfil no se ofrece "explorar".
+  final bool showExplore;
 
   @override
   ConsumerState<GenresStep> createState() => _GenresStepState();
@@ -84,6 +94,7 @@ class _GenresStepState extends ConsumerState<GenresStep> {
             ),
           );
       await ref.read(meControllerProvider.notifier).refresh();
+      ref.invalidate(preferencesProvider);
       if (mounted) widget.onSaved();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -127,60 +138,63 @@ class _GenresStepState extends ConsumerState<GenresStep> {
       return const Center(child: CircularProgressIndicator());
     }
 
+    final text = Theme.of(context).textTheme;
     return ListView(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.all(AppSpacing.xl),
       children: [
         Text(
           l10n.onboardingStepLabel(1, 2),
-          style: Theme.of(context).textTheme.labelLarge,
+          style: text.labelLarge?.copyWith(color: AppColors.primary),
         ),
-        const SizedBox(height: 16),
-        Text(
-          l10n.genresPreferredTitle,
-          style: Theme.of(context).textTheme.titleMedium,
+        const SizedBox(height: AppSpacing.lg),
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(l10n.genresPreferredTitle, style: text.titleMedium),
+              const SizedBox(height: AppSpacing.md),
+              _GenreChips(
+                genres: genres.requireValue,
+                selected: _favorite,
+                blocked: _avoided,
+                keyPrefix: 'favorite_genre',
+                onChanged: (id, selected) => _toggle(_favorite, id, selected),
+              ),
+              const SizedBox(height: AppSpacing.xl),
+              Text(l10n.genresAvoidedTitle, style: text.titleMedium),
+              const SizedBox(height: AppSpacing.md),
+              _GenreChips(
+                genres: genres.requireValue,
+                selected: _avoided,
+                blocked: _favorite,
+                keyPrefix: 'avoided_genre',
+                onChanged: (id, selected) => _toggle(_avoided, id, selected),
+              ),
+            ],
+          ),
         ),
-        const SizedBox(height: 8),
-        _GenreChips(
-          genres: genres.requireValue,
-          selected: _favorite,
-          blocked: _avoided,
-          keyPrefix: 'favorite_genre',
-          onChanged: (id, selected) => _toggle(_favorite, id, selected),
-        ),
-        const SizedBox(height: 24),
-        Text(
-          l10n.genresAvoidedTitle,
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        const SizedBox(height: 8),
-        _GenreChips(
-          genres: genres.requireValue,
-          selected: _avoided,
-          blocked: _favorite,
-          keyPrefix: 'avoided_genre',
-          onChanged: (id, selected) => _toggle(_avoided, id, selected),
-        ),
-        const SizedBox(height: 24),
-        TextField(
-          key: const Key('taste_description_field'),
-          controller: _description,
-          maxLength: _maxDescription,
-          maxLines: 4,
-          decoration: InputDecoration(
-            labelText: l10n.genresDescriptionLabel,
-            hintText: l10n.genresDescriptionHint,
-            border: const OutlineInputBorder(),
+        const SizedBox(height: AppSpacing.lg),
+        AppCard(
+          child: TextField(
+            key: const Key('taste_description_field'),
+            controller: _description,
+            maxLength: _maxDescription,
+            maxLines: 4,
+            decoration: InputDecoration(
+              labelText: l10n.genresDescriptionLabel,
+              hintText: l10n.genresDescriptionHint,
+            ),
           ),
         ),
         if (_error != null) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: AppSpacing.sm),
           Text(
             _error!,
             key: const Key('genres_error'),
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
+            style: const TextStyle(color: AppColors.error),
           ),
         ],
-        const SizedBox(height: 16),
+        const SizedBox(height: AppSpacing.xl),
         FilledButton(
           key: const Key('save_preferences_button'),
           onPressed: _saving ? null : _save,
@@ -188,15 +202,19 @@ class _GenresStepState extends ConsumerState<GenresStep> {
               ? const SizedBox(
                   height: 20,
                   width: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
                 )
               : Text(l10n.saveAndContinue),
         ),
-        TextButton(
-          key: const Key('explore_button'),
-          onPressed: widget.onExplore,
-          child: Text(l10n.exploreForNow),
-        ),
+        if (widget.showExplore)
+          TextButton(
+            key: const Key('explore_button'),
+            onPressed: widget.onExplore,
+            child: Text(l10n.exploreForNow),
+          ),
       ],
     );
   }

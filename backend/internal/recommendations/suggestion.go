@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"backend/internal/likes"
 )
 
 // Límites de validación de la salida del modelo. Aunque strict:true
@@ -28,6 +30,18 @@ const (
 // fuera de rango). El mensaje describe qué regla falló, nunca incluye el
 // contenido devuelto por el modelo.
 var ErrInvalidSuggestion = errors.New("salida del modelo inválida")
+
+// SuggestionInput es todo lo que se le cuenta al modelo sobre el usuario y la
+// solicitud actual. Los géneros van ya con su nombre (en inglés). Todos los
+// textos del usuario (títulos de favoritas, descripción, nota) son datos NO
+// confiables: buildPrompt los sanitiza y los entrecomilla.
+type SuggestionInput struct {
+	Liked            []likes.Like
+	FavoriteGenres   []string
+	AvoidedGenres    []string
+	TasteDescription string
+	Params           RequestParams
+}
 
 // Suggestion es la película propuesta por el modelo. Todavía NO está
 // resuelta contra TMDB: no tiene tmdb_movie_id ni poster_path, y por eso

@@ -59,6 +59,9 @@ func main() {
 	authService := auth.NewService(userRepo, []byte(secret), ttl)
 
 	moviesProvider := movies.NewTMDBProvider(tmdbToken)
+	if base := customBaseURL("TMDB_BASE_URL"); base != "" {
+		moviesProvider = movies.NewTMDBProviderWithBaseURL(tmdbToken, base)
+	}
 	moviesService := movies.NewService(moviesProvider)
 
 	likeRepo := likes.NewRepository(pool)
@@ -81,6 +84,7 @@ func main() {
 	mux.Handle("GET /api/v1/movies/popular", requireAuth(movies.PopularHandler(moviesService)))
 	mux.Handle("GET /api/v1/movies/search", requireAuth(movies.SearchHandler(moviesService)))
 	mux.Handle("GET /api/v1/movies/genres", requireAuth(movies.GenresHandler(moviesService)))
+	mux.Handle("GET /api/v1/movies/{id}", requireAuth(movies.DetailHandler(moviesService)))
 	mux.Handle("GET /api/v1/me", requireAuth(profile.MeHandler(profileService)))
 	mux.Handle("GET /api/v1/me/preferences", requireAuth(profile.GetPreferencesHandler(profileService)))
 	mux.Handle("PUT /api/v1/me/preferences", requireAuth(profile.PutPreferencesHandler(profileService)))

@@ -37,3 +37,24 @@ type Genre struct {
 	ID   int    `json:"id"`
 	Name string `json:"name"`
 }
+
+// Trailer es el tráiler que se muestra en la ficha. Solo se aceptan videos de
+// YouTube, para que el cliente arme el enlace sin depender de texto de TMDB.
+type Trailer struct {
+	Site string `json:"site"`
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
+// MovieDetail es la ficha de una película. Trailer es nil (null en el JSON)
+// cuando TMDB no tiene un tráiler utilizable: la interfaz muestra una alternativa.
+type MovieDetail struct {
+	ID          int      `json:"id"`
+	Title       string   `json:"title"`
+	Overview    string   `json:"overview"`
+	PosterPath  string   `json:"poster_path"`
+	ReleaseDate string   `json:"release_date"`
+	Runtime     int      `json:"runtime"`
+	Genres      []Genre  `json:"genres"`
+	Trailer     *Trailer `json:"trailer"`
+}

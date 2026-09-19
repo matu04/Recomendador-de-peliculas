@@ -151,3 +151,25 @@ func TestMaxAttempts_InvalidValue_WarnsAndUsesDefault(t *testing.T) {
 		t.Errorf("advertencia inesperada.\nesperada: %q\nfue:      %q", want, got)
 	}
 }
+
+func TestCustomBaseURL_UnsetMeansOfficialURL(t *testing.T) {
+	t.Setenv("GROQ_BASE_URL", "")
+
+	if got := customBaseURL("GROQ_BASE_URL"); got != "" {
+		t.Fatalf("sin variable se usa la URL oficial (cadena vacía), fue %q", got)
+	}
+}
+
+func TestCustomBaseURL_ValidURLIsReturnedWithAVisibleWarning(t *testing.T) {
+	logs := captureLogs(t)
+	t.Setenv("TMDB_BASE_URL", " http://fakeproviders:9090/3 ")
+
+	got := customBaseURL("TMDB_BASE_URL")
+
+	if got != "http://fakeproviders:9090/3" {
+		t.Fatalf("la URL debe devolverse recortada, fue %q", got)
+	}
+	if !strings.Contains(logs.String(), "ATENCIÓN: TMDB_BASE_URL personalizada") {
+		t.Fatalf("una URL personalizada debe advertirse en el log: %q", logs.String())
+	}
+}

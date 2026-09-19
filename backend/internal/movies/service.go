@@ -21,6 +21,7 @@ var (
 	ErrInvalidPage     = errors.New("page inválido")
 	ErrEmptyQuery      = errors.New("query vacía")
 	ErrInvalidLanguage = errors.New("idioma no soportado")
+	ErrInvalidMovieID  = errors.New("id de película inválido")
 )
 
 // tmdbLanguages traduce los idiomas de la aplicación a etiquetas de TMDB.
@@ -37,6 +38,7 @@ type movieProvider interface {
 	Popular(ctx context.Context, page int) (PagedResult, error)
 	Search(ctx context.Context, query string, page int) (PagedResult, error)
 	Genres(ctx context.Context, tmdbLanguage string) ([]Genre, error)
+	Detail(ctx context.Context, id int, tmdbLanguage string) (MovieDetail, error)
 }
 
 type cachedGenres struct {
@@ -111,4 +113,20 @@ func (s *Service) Genres(ctx context.Context, language string) ([]Genre, error) 
 	s.genreCache[language] = cachedGenres{genres: genres, expiresAt: s.now().Add(genresCacheTTL)}
 	s.mu.Unlock()
 	return genres, nil
+}
+
+// Detail devuelve la ficha de una película en el idioma pedido ("es" o "en";
+// vacío = español). No se cachea: se consulta al abrir una ficha.
+func (s *Service) Detail(ctx context.Context, id int, language string) (MovieDetail, error) {
+	if id <= 0 {
+		return MovieDetail{}, ErrInvalidMovieID
+	}
+	if language == "" {
+		language = DefaultLanguage
+	}
+	tmdbLanguage, ok := tmdbLanguages[language]
+	if !ok {
+		return MovieDetail{}, ErrInvalidLanguage
+	}
+	return s.provider.Detail(ctx, id, tmdbLanguage)
 }

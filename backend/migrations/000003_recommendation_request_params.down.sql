@@ -1,0 +1,9 @@
+ALTER TABLE recommendation_requests
+    DROP CONSTRAINT recommendation_requests_mood_valid,
+    DROP CONSTRAINT recommendation_requests_duration_valid,
+    DROP CONSTRAINT recommendation_requests_note_length,
+    DROP CONSTRAINT recommendation_requests_locale_valid,
+    DROP COLUMN mood,
+    DROP COLUMN duration,
+    DROP COLUMN note,
+    DROP COLUMN locale;

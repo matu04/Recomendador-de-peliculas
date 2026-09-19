@@ -169,3 +169,93 @@ func TestProvider_Genres_UpstreamFailuresWrapErrUpstream(t *testing.T) {
 		}
 	}
 }
+
+const detailBody = `{
+	"id": 603, "title": "The Matrix", "overview": "Un hacker descubre la verdad.",
+	"poster_path": "/poster.jpg", "release_date": "1999-03-31", "runtime": 136,
+	"genres": [{"id": 28, "name": "Acción"}, {"id": 878, "name": "Ciencia ficción"}],
+	"videos": {"results": [
+		{"key": "AAAAAAAAAAA", "name": "Teaser", "site": "YouTube", "type": "Teaser", "official": true},
+		{"key": "BBBBBBBBBBB", "name": "Fan trailer", "site": "YouTube", "type": "Trailer", "official": false},
+		{"key": "CCCCCCCCCCC", "name": "Tráiler oficial", "site": "YouTube", "type": "Trailer", "official": true},
+		{"key": "DDDDDDDDDDD", "name": "En Vimeo", "site": "Vimeo", "type": "Trailer", "official": true}
+	]}
+}`
+
+func TestProvider_Detail_SendsQueryAndParses(t *testing.T) {
+	var gotPath, gotLanguage, gotAppend, gotVideoLanguages, gotAuth string
+	provider := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotAuth = r.URL.Path, r.Header.Get("Authorization")
+		q := r.URL.Query()
+		gotLanguage, gotAppend, gotVideoLanguages = q.Get("language"), q.Get("append_to_response"), q.Get("include_video_language")
+		w.Write([]byte(detailBody))
+	})
+
+	detail, err := provider.Detail(context.Background(), 603, "es-ES")
+
+	if err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	if gotPath != "/movie/603" || gotLanguage != "es-ES" || gotAppend != "videos" || gotVideoLanguages != "es,en,null" || gotAuth != "Bearer test-token" {
+		t.Fatalf("petición inesperada: %q %q %q %q %q", gotPath, gotLanguage, gotAppend, gotVideoLanguages, gotAuth)
+	}
+	if detail.Title != "The Matrix" || detail.Runtime != 136 || detail.PosterPath != "/poster.jpg" || len(detail.Genres) != 2 {
+		t.Fatalf("ficha inesperada: %+v", detail)
+	}
+	if detail.Trailer == nil || detail.Trailer.Key != "CCCCCCCCCCC" {
+		t.Fatalf("debe elegir el tráiler oficial de YouTube: %+v", detail.Trailer)
+	}
+}
+
+func TestProvider_Detail_MissingOptionalFields_AreZeroValues(t *testing.T) {
+	provider := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"id": 7, "title": "Sin datos", "poster_path": null, "runtime": null, "genres": null}`))
+	})
+
+	detail, err := provider.Detail(context.Background(), 7, "en-US")
+
+	if err != nil || detail.PosterPath != "" || detail.Runtime != 0 || detail.Genres == nil || len(detail.Genres) != 0 || detail.Trailer != nil {
+		t.Fatalf("los campos ausentes deben quedar vacíos, con géneros [] y sin tráiler: %+v (%v)", detail, err)
+	}
+}
+
+func TestProvider_Detail_404_IsMovieNotFound(t *testing.T) {
+	provider := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotFound) })
+
+	_, err := provider.Detail(context.Background(), 1, "es-ES")
+
+	if !errors.Is(err, ErrMovieNotFound) || !errors.Is(err, ErrUpstream) {
+		t.Fatalf("se esperaba ErrMovieNotFound (y ErrUpstream), fue %v", err)
+	}
+}
+
+func TestPickTrailer(t *testing.T) {
+	cases := map[string]struct {
+		videos  []tmdbVideo
+		wantKey string
+	}{
+		"sin videos":                 {nil, ""},
+		"solo teaser":                {[]tmdbVideo{{Key: "AAAAAAAAAAA", Site: "YouTube", Type: "Teaser", Official: true}}, ""},
+		"otro sitio":                 {[]tmdbVideo{{Key: "AAAAAAAAAAA", Site: "Vimeo", Type: "Trailer", Official: true}}, ""},
+		"clave con caracteres raros": {[]tmdbVideo{{Key: "abc\"><script>", Site: "YouTube", Type: "Trailer", Official: true}}, ""},
+		"clave demasiado corta":      {[]tmdbVideo{{Key: "abc", Site: "YouTube", Type: "Trailer", Official: true}}, ""},
+		"solo no oficial":            {[]tmdbVideo{{Key: "BBBBBBBBBBB", Site: "YouTube", Type: "Trailer"}}, "BBBBBBBBBBB"},
+		"prefiere el oficial": {[]tmdbVideo{
+			{Key: "BBBBBBBBBBB", Site: "YouTube", Type: "Trailer"},
+			{Key: "CCCCCCCCCCC", Site: "YouTube", Type: "Trailer", Official: true},
+		}, "CCCCCCCCCCC"},
+		"entre no oficiales toma el primero": {[]tmdbVideo{
+			{Key: "BBBBBBBBBBB", Site: "YouTube", Type: "Trailer"},
+			{Key: "EEEEEEEEEEE", Site: "YouTube", Type: "Trailer"},
+		}, "BBBBBBBBBBB"},
+	}
+	for name, tc := range cases {
+		got := pickTrailer(tc.videos)
+		if tc.wantKey == "" && got != nil {
+			t.Errorf("%s: no debe haber tráiler, fue %+v", name, got)
+		}
+		if tc.wantKey != "" && (got == nil || got.Key != tc.wantKey) {
+			t.Errorf("%s: se esperaba %q, fue %+v", name, tc.wantKey, got)
+		}
+	}
+}

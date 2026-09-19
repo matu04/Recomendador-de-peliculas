@@ -19,12 +19,12 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool}
 }
 
-func (r *Repository) Create(ctx context.Context, userID uuid.UUID) (Request, error) {
+func (r *Repository) Create(ctx context.Context, userID uuid.UUID, params RequestParams) (Request, error) {
 	req, err := scanRequest(r.pool.QueryRow(ctx,
-		`INSERT INTO recommendation_requests (user_id)
-		 VALUES ($1)
-		 RETURNING id, user_id, status, attempts, last_error, created_at, updated_at`,
-		userID,
+		`INSERT INTO recommendation_requests (user_id, mood, duration, note, locale)
+		 VALUES ($1, $2, $3, $4, $5)
+		 RETURNING `+requestColumns,
+		userID, params.Mood, params.Duration, params.Note, params.Locale,
 	))
 	if err != nil {
 		return Request{}, err
@@ -102,7 +102,7 @@ func (r *Repository) ClaimForProcessing(ctx context.Context, id uuid.UUID, maxAt
 		     'RETRYING'::recommendation_status,
 		     'PROCESSING'::recommendation_status
 		 )
-		 RETURNING id, user_id, status, attempts, last_error, created_at, updated_at`,
+		 RETURNING `+requestColumns,
 		id, maxAttempts, exhaustedMessage,
 	))
 	if err != nil {
@@ -255,6 +255,10 @@ func (r *Repository) ListByUser(ctx context.Context, userID uuid.UUID, limit int
 	return views, nil
 }
 
+// requestColumns son las columnas que lee scanRequest (incluye los parámetros
+// de la solicitud, que necesita el worker).
+const requestColumns = `id, user_id, status, attempts, last_error, created_at, updated_at, mood, duration, note, locale`
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }
@@ -262,7 +266,8 @@ type rowScanner interface {
 func scanRequest(row rowScanner) (Request, error) {
 	var req Request
 	var status string
-	err := row.Scan(&req.ID, &req.UserID, &status, &req.Attempts, &req.LastError, &req.CreatedAt, &req.UpdatedAt)
+	err := row.Scan(&req.ID, &req.UserID, &status, &req.Attempts, &req.LastError, &req.CreatedAt, &req.UpdatedAt,
+		&req.Params.Mood, &req.Params.Duration, &req.Params.Note, &req.Params.Locale)
 	if err != nil {
 		return Request{}, err
 	}

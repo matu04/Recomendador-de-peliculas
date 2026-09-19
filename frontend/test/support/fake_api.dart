@@ -52,7 +52,9 @@ class FakeApi {
     this.failGenres = false,
     this.failSearch = false,
     this.failLikes = false,
+    Iterable<Map<String, dynamic>> initialRequests = const [],
   }) {
+    requests.addAll(initialRequests);
     for (final id in favoriteIds) {
       final movie = catalog.firstWhere(
         (m) => m.$1 == id,
@@ -77,6 +79,28 @@ class FakeApi {
   bool failSearch;
   bool failLikes;
   final likes = <Map<String, dynamic>>[];
+
+  // ---- recomendaciones ----
+  /// Historial del servidor, la solicitud más reciente primero.
+  final requests = <Map<String, dynamic>>[];
+
+  /// Estados que devuelven, en orden, las consultas sucesivas de una solicitud.
+  /// Cuando se agotan, el estado ya no cambia.
+  List<String> pollScript = ['PROCESSING', 'COMPLETED'];
+
+  /// Si no es null, POST /recommendations responde este error (status y cuerpo).
+  (int, Map<String, dynamic>)? createError;
+  bool createNetworkFailure = false;
+
+  /// Cantidad de consultas de estado que fallan por red antes de responder bien.
+  int pollNetworkFailures = 0;
+
+  /// La consulta de estado responde 401 (sesión vencida).
+  bool pollUnauthorized = false;
+  bool failHistory = false;
+  bool failPopular = false;
+  bool failDetail = false;
+  int _requestCounter = 0;
 
   final calls = <String>[];
   final bodies = <String, Object?>{};
@@ -158,6 +182,11 @@ class FakeApi {
           ],
         });
       case 'GET /api/v1/movies/popular':
+        if (failPopular) {
+          return _json(502, {
+            'error': 'error consultando el catálogo de películas',
+          });
+        }
         if (failSearch) {
           return _json(502, {
             'error': 'error consultando el catálogo de películas',
@@ -177,6 +206,24 @@ class FakeApi {
         );
       case 'GET /api/v1/likes':
         return _json(200, {'likes': likes});
+      case 'POST /api/v1/recommendations':
+        return _createRecommendation();
+      case 'GET /api/v1/recommendations':
+        if (failHistory) {
+          return _json(500, {'error': 'error interno'});
+        }
+        return _json(200, {'requests': requests});
+    }
+
+    final requestMatch = RegExp(r'^/api/v1/recommendations/([\w-]+)$')
+        .firstMatch(request.url.path);
+    if (requestMatch != null && request.method == 'GET') {
+      return _pollRecommendation(requestMatch.group(1)!);
+    }
+    final detailMatch = RegExp(r'^/api/v1/movies/(\d+)$')
+        .firstMatch(request.url.path);
+    if (detailMatch != null && request.method == 'GET') {
+      return _movieDetail(int.parse(detailMatch.group(1)!));
     }
 
     final likeMatch = RegExp(r'^/api/v1/likes/(\d+)$')
@@ -203,6 +250,118 @@ class FakeApi {
     return _json(404, {'error': 'no encontrado'});
   }
 
+  http.Response _createRecommendation() {
+    if (createNetworkFailure) {
+      throw http.ClientException('sin red');
+    }
+    final error = createError;
+    if (error != null) {
+      return _json(error.$1, error.$2);
+    }
+    final id = 'req-${++_requestCounter}';
+    final now = DateTime.now().toUtc().toIso8601String();
+    requests.insert(0, {
+      'request_id': id,
+      'status': 'PENDING',
+      'attempts': 0,
+      'last_error': null,
+      'created_at': now,
+      'updated_at': now,
+      'recommendation': null,
+    });
+    return _json(202, {'request_id': id, 'status': 'PENDING'});
+  }
+
+  http.Response _pollRecommendation(String id) {
+    if (pollUnauthorized) {
+      return _json(401, {'error': 'token inválido'});
+    }
+    if (pollNetworkFailures > 0) {
+      pollNetworkFailures--;
+      throw http.ClientException('sin red');
+    }
+    final index = requests.indexWhere((r) => r['request_id'] == id);
+    if (index < 0) {
+      return _json(404, {'error': 'solicitud no encontrada'});
+    }
+    final item = requests[index];
+    if (pollScript.isNotEmpty) {
+      final status = pollScript.removeAt(0);
+      item['status'] = status;
+      item['attempts'] = status == 'RETRYING' ? 2 : 1;
+      if (status == 'COMPLETED') {
+        item['recommendation'] = recommendedMovie;
+      }
+      if (status == 'FAILED') {
+        item['last_error'] =
+            'No se pudo generar la recomendación por un error del servicio.';
+      }
+    }
+    return _json(200, item);
+  }
+
+  /// La película que "recomienda" el backend falso.
+  static const recommendedMovie = {
+    'tmdb_movie_id': 335984,
+    'title': 'Blade Runner 2049',
+    'poster_path': '/p335984.jpg',
+    'reasoning': 'Porque te gustan los mundos futuristas y las historias que invitan a pensar.',
+  };
+
+  /// Películas sin tráiler en la ficha.
+  static const noTrailerIds = {264660};
+
+  http.Response _movieDetail(int id) {
+    if (failDetail) {
+      return _json(502, {
+        'error': 'error consultando el catálogo de películas',
+      });
+    }
+    final movie = catalog.where((m) => m.$1 == id).firstOrNull;
+    if (movie == null) {
+      return _json(404, {'error': 'película no encontrada'});
+    }
+    return _json(200, {
+      'id': movie.$1,
+      'title': movie.$2,
+      'overview': 'Sinopsis de ${movie.$2}.',
+      'poster_path': '/p${movie.$1}.jpg',
+      'release_date': movie.$3,
+      'runtime': 136,
+      'genres': [
+        {'id': 878, 'name': 'Ciencia ficción'},
+        {'id': 28, 'name': 'Acción'},
+      ],
+      'trailer': noTrailerIds.contains(id)
+          ? null
+          : {
+              'site': 'YouTube',
+              'key': 'KEY${movie.$1}ABCDE',
+              'name': 'Tráiler',
+            },
+    });
+  }
+
+  /// Una solicitud del historial, lista para pasar a [FakeApi.new].
+  static Map<String, dynamic> request(
+    String id,
+    String status, {
+    Map<String, dynamic>? recommendation,
+    DateTime? createdAt,
+    int attempts = 1,
+  }) {
+    final at = (createdAt ?? DateTime.now()).toUtc().toIso8601String();
+    return {
+      'request_id': id,
+      'status': status,
+      'attempts': attempts,
+      'last_error': null,
+      'created_at': at,
+      'updated_at': at,
+      'recommendation': recommendation,
+    };
+  }
+
   Map<String, dynamic> _page(Iterable<(int, String, String)> movies) => {
     'page': 1,
     'total_pages': 1,
@@ -227,6 +386,10 @@ Future<void> pumpApp(
   Map<String, Object> prefs = const {},
   bool loggedIn = false,
   Size size = const Size(900, 2400),
+
+  /// false: no espera a que termine todo (con una barra de progreso animada
+  /// `pumpAndSettle` avanzaría el reloj hasta agotar el polling).
+  bool settle = true,
 }) async {
   // Ventana alta: las listas construyen sus filas de forma perezosa y así todas
   // quedan disponibles para los tests. Los tests de diseño pasan su propio tamaño.
@@ -258,7 +421,13 @@ Future<void> pumpApp(
       child: const App(),
     ),
   );
-  await tester.pumpAndSettle();
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+  }
 }
 
 Future<void> login(

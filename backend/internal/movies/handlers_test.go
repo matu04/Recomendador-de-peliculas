@@ -16,6 +16,14 @@ type fakeService struct {
 
 	genres         []Genre
 	genresLanguage string
+	detail         MovieDetail
+	detailID       int
+	detailLanguage string
+}
+
+func (f *fakeService) Detail(ctx context.Context, id int, language string) (MovieDetail, error) {
+	f.detailID, f.detailLanguage = id, language
+	return f.detail, f.err
 }
 
 func (f *fakeService) Genres(ctx context.Context, language string) ([]Genre, error) {
@@ -232,6 +240,55 @@ func TestGenresHandler_ErrorMapping(t *testing.T) {
 		rec := httptest.NewRecorder()
 		GenresHandler(&fakeService{err: tc.err})(rec, httptest.NewRequest(http.MethodGet, "/api/v1/movies/genres", nil))
 		if rec.Code != tc.status {
+			t.Errorf("%s: esperado %d, fue %d", name, tc.status, rec.Code)
+		}
+	}
+}
+
+func detailRequest(svc *fakeService, id string) *httptest.ResponseRecorder {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/movies/{id}", DetailHandler(svc))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/movies/"+id+"?language=en", nil))
+	return rec
+}
+
+func TestDetailHandler_Success(t *testing.T) {
+	svc := &fakeService{detail: MovieDetail{ID: 603, Title: "The Matrix", Genres: []Genre{}, Trailer: &Trailer{Site: "YouTube", Key: "CCCCCCCCCCC"}}}
+
+	rec := detailRequest(svc, "603")
+
+	if rec.Code != http.StatusOK || svc.detailID != 603 || svc.detailLanguage != "en" {
+		t.Fatalf("esperado 200 con id=603 y language=en, fue %d (id=%d, language=%q)", rec.Code, svc.detailID, svc.detailLanguage)
+	}
+	if !strings.Contains(rec.Body.String(), `"key":"CCCCCCCCCCC"`) {
+		t.Fatalf("la ficha debe incluir el tráiler: %s", rec.Body.String())
+	}
+}
+
+func TestDetailHandler_WithoutTrailer_TrailerIsNull(t *testing.T) {
+	rec := detailRequest(&fakeService{detail: MovieDetail{ID: 1, Genres: []Genre{}}}, "1")
+
+	if !strings.Contains(rec.Body.String(), `"trailer":null`) {
+		t.Fatalf("sin tráiler debe serializarse como null: %s", rec.Body.String())
+	}
+}
+
+func TestDetailHandler_ErrorMapping(t *testing.T) {
+	cases := map[string]struct {
+		id     string
+		err    error
+		status int
+	}{
+		"id no numérico":  {"abc", nil, http.StatusBadRequest},
+		"id cero":         {"0", nil, http.StatusBadRequest},
+		"idioma inválido": {"1", ErrInvalidLanguage, http.StatusBadRequest},
+		"no existe":       {"1", ErrMovieNotFound, http.StatusNotFound},
+		"TMDB caído":      {"1", ErrUpstream, http.StatusBadGateway},
+		"error interno":   {"1", errors.New("boom"), http.StatusInternalServerError},
+	}
+	for name, tc := range cases {
+		if rec := detailRequest(&fakeService{err: tc.err}, tc.id); rec.Code != tc.status {
 			t.Errorf("%s: esperado %d, fue %d", name, tc.status, rec.Code)
 		}
 	}

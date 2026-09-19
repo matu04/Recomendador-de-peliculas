@@ -15,6 +15,7 @@ import (
 
 	"backend/internal/likes"
 	"backend/internal/movies"
+	"backend/internal/profile"
 )
 
 // ---------------------------------------------------------------------------
@@ -190,21 +191,50 @@ type suggestStep struct {
 
 // fakeSuggester devuelve los pasos en orden; cuando se agotan repite el último.
 type fakeSuggester struct {
-	log   *eventLog
-	steps []suggestStep
-	calls int
-	liked [][]likes.Like
+	log    *eventLog
+	steps  []suggestStep
+	calls  int
+	liked  [][]likes.Like
+	inputs []SuggestionInput
 }
 
-func (f *fakeSuggester) Suggest(ctx context.Context, liked []likes.Like) (Suggestion, error) {
+func (f *fakeSuggester) Suggest(ctx context.Context, input SuggestionInput) (Suggestion, error) {
 	f.log.add("groq")
 	step := f.steps[min(f.calls, len(f.steps)-1)]
 	f.calls++
-	f.liked = append(f.liked, liked)
+	f.liked = append(f.liked, input.Liked)
+	f.inputs = append(f.inputs, input)
 	if step.hook != nil {
 		step.hook()
 	}
 	return step.suggestion, step.err
+}
+
+// fakePreferences y fakeGenres no escriben en el log de eventos: los tests de
+// orden verifican solo la secuencia de pasos con efectos (repo, cola, Groq, TMDB).
+type fakePreferences struct {
+	prefs    profile.Preferences
+	found    bool
+	err      error
+	calls    int
+	lastUser uuid.UUID
+}
+
+func (f *fakePreferences) GetPreferences(ctx context.Context, userID uuid.UUID) (profile.Preferences, bool, error) {
+	f.calls++
+	f.lastUser = userID
+	return f.prefs, f.found, f.err
+}
+
+type fakeGenres struct {
+	genres []movies.Genre
+	err    error
+	calls  int
+}
+
+func (f *fakeGenres) Genres(ctx context.Context, language string) ([]movies.Genre, error) {
+	f.calls++
+	return f.genres, f.err
 }
 
 type resolveStep struct {
@@ -253,6 +283,8 @@ type harness struct {
 	queue     *fakeProcessorQueue
 	likes     *fakeLikes
 	groq      *fakeSuggester
+	prefs     *fakePreferences
+	genres    *fakeGenres
 	resolver  *fakeResolver
 	limiter   *fakeLimiter
 	p         *Processor
@@ -282,9 +314,12 @@ func newHarness(t *testing.T) *harness {
 	h.groq = &fakeSuggester{log: log, steps: []suggestStep{{suggestion: goodSuggestion}}}
 	h.resolver = &fakeResolver{log: log, steps: []resolveStep{{rec: goodRecommend}}}
 	h.limiter = &fakeLimiter{log: log}
+	h.prefs = &fakePreferences{}
+	h.genres = &fakeGenres{}
 
 	h.p = NewProcessor(ProcessorDeps{
 		Repo: h.repo, Queue: h.queue, Likes: h.likes,
+		Preferences: h.prefs, Genres: h.genres,
 		Suggester: h.groq, Resolver: h.resolver, Limiter: h.limiter,
 	})
 	h.p.sleep = func(ctx context.Context, d time.Duration) error {
@@ -1542,5 +1577,90 @@ func TestClassifyAttemptError(t *testing.T) {
 				t.Fatalf("clasificación inesperada: %+v", got)
 			}
 		})
+	}
+}
+
+// ---- preferencias y parámetros en el procesador ----
+
+func TestProcessor_PassesPreferencesGenreNamesAndParamsToTheModel(t *testing.T) {
+	h := newHarness(t)
+	h.repo.req.Params = RequestParams{Mood: "relaxed", Duration: "long", Note: "para el domingo", Locale: "en"}
+	h.prefs.found = true
+	h.prefs.prefs = profile.Preferences{
+		FavoriteGenreIDs: []int{878, 28},
+		AvoidedGenreIDs:  []int{27, 99999}, // 99999 ya no existe en TMDB: se omite
+		TasteDescription: "giros inesperados",
+	}
+	h.genres.genres = []movies.Genre{{ID: 28, Name: "Action"}, {ID: 878, Name: "Science Fiction"}, {ID: 27, Name: "Horror"}}
+
+	if err := h.run(); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+
+	if len(h.groq.inputs) != 1 {
+		t.Fatalf("se esperaba una llamada al modelo, hubo %d", len(h.groq.inputs))
+	}
+	got := h.groq.inputs[0]
+	if len(got.FavoriteGenres) != 2 || got.FavoriteGenres[0] != "Science Fiction" || got.FavoriteGenres[1] != "Action" {
+		t.Errorf("géneros preferidos inesperados: %v", got.FavoriteGenres)
+	}
+	if len(got.AvoidedGenres) != 1 || got.AvoidedGenres[0] != "Horror" {
+		t.Errorf("géneros a evitar inesperados (el ID desconocido se omite): %v", got.AvoidedGenres)
+	}
+	if got.TasteDescription != "giros inesperados" || got.Params != h.repo.req.Params || len(got.Liked) != 2 {
+		t.Errorf("entrada inesperada: %+v", got)
+	}
+	if h.prefs.lastUser != h.repo.req.UserID {
+		t.Error("las preferencias deben leerse del usuario dueño de la solicitud")
+	}
+}
+
+func TestProcessor_WithoutGenrePreferences_DoesNotAskTMDBForGenres(t *testing.T) {
+	h := newHarness(t)
+	h.prefs.found = true
+	h.prefs.prefs = profile.Preferences{TasteDescription: "solo texto"}
+
+	if err := h.run(); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+
+	if h.genres.calls != 0 {
+		t.Fatalf("sin géneros elegidos no hace falta consultar TMDB, hubo %d llamadas", h.genres.calls)
+	}
+	if len(h.groq.inputs) != 1 || h.groq.inputs[0].TasteDescription != "solo texto" {
+		t.Fatalf("la descripción debe llegar igual: %+v", h.groq.inputs)
+	}
+}
+
+func TestProcessor_GenreLookupFailure_IsRetryableAndDoesNotCallTheModel(t *testing.T) {
+	h := newHarness(t)
+	h.prefs.found = true
+	h.prefs.prefs = profile.Preferences{FavoriteGenreIDs: []int{28}}
+	h.genres.err = movies.ErrUpstream
+
+	if err := h.run(); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+
+	if h.groq.calls != 0 || !slices.Contains(h.log.events, "repo.retrying") {
+		t.Fatalf("un fallo temporal de TMDB debe reintentarse sin llamar al modelo (modelo=%d, eventos=%q)", h.groq.calls, h.log.events)
+	}
+	// Con el error persistente se agotan los intentos y termina FAILED.
+	if h.repo.req.Status != StatusFailed || h.genres.calls != DefaultMaxAttempts {
+		t.Fatalf("esperado FAILED tras %d intentos, fue %v con %d consultas", DefaultMaxAttempts, h.repo.req.Status, h.genres.calls)
+	}
+}
+
+func TestProcessor_PreferencesReadFailure_IsInfrastructureFailure(t *testing.T) {
+	h := newHarness(t)
+	h.prefs.err = errors.New("postgres caído")
+
+	err := h.run()
+
+	if err == nil || h.groq.calls != 0 {
+		t.Fatalf("se esperaba un fallo de infraestructura sin llamar al modelo (err=%v, modelo=%d)", err, h.groq.calls)
+	}
+	if !slices.Contains(h.log.events, "queue.requeue") || slices.Contains(h.log.events, "queue.ack") {
+		t.Fatalf("el mensaje debe volver a la cola sin ack: %q", h.log.events)
 	}
 }

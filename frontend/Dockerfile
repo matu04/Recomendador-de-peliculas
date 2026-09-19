@@ -25,4 +25,5 @@ RUN flutter build web --release --no-web-resources-cdn
 FROM nginx:alpine
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY nginx-images.conf /etc/nginx/snippets/images.conf
 COPY --from=build /app/build/web /usr/share/nginx/html

@@ -11,15 +11,24 @@ import 'genres_step.dart';
 /// favoritas. Todo se guarda en el backend al avanzar, así que si el usuario
 /// cierra la app puede retomarlo: arranca en el primer paso pendiente.
 class OnboardingPage extends ConsumerStatefulWidget {
-  const OnboardingPage({super.key});
+  const OnboardingPage({super.key, this.editingPreferences = false});
+
+  /// Editar solo los gustos desde Mi perfil: arranca en el paso 1 y al guardar
+  /// vuelve al perfil en vez de seguir con las favoritas.
+  final bool editingPreferences;
 
   @override
   ConsumerState<OnboardingPage> createState() => _OnboardingPageState();
 }
 
 class _OnboardingPageState extends ConsumerState<OnboardingPage> {
+  // Editando los gustos siempre se empieza en el paso 1; si no, en el primer
+  // paso pendiente.
   late int _step =
-      (ref.read(meControllerProvider).value?.hasPreferences ?? false) ? 1 : 0;
+      !widget.editingPreferences &&
+          (ref.read(meControllerProvider).value?.hasPreferences ?? false)
+      ? 1
+      : 0;
 
   void _explore() {
     ref.read(onboardingSkippedProvider.notifier).skip();
@@ -30,14 +39,30 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.onboardingTitle)),
+      appBar: AppBar(
+        title: Text(
+          widget.editingPreferences
+              ? l10n.editPreferencesTitle
+              : l10n.onboardingTitle,
+        ),
+        leading: widget.editingPreferences
+            ? IconButton(
+                key: const Key('close_edit_button'),
+                icon: const Icon(Icons.close),
+                onPressed: () => context.go('/profile'),
+              )
+            : null,
+      ),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 720),
             child: _step == 0
                 ? GenresStep(
-                    onSaved: () => setState(() => _step = 1),
+                    showExplore: !widget.editingPreferences,
+                    onSaved: () => widget.editingPreferences
+                        ? context.go('/profile')
+                        : setState(() => _step = 1),
                     onExplore: _explore,
                   )
                 : FavoritesStep(

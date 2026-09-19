@@ -318,7 +318,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Hola, mateo'), findsOneWidget);
-      expect(find.text('Listo para recomendar'), findsOneWidget);
+      expect(find.text('Pídenos una recomendación'), findsOneWidget);
       expect(find.byKey(const Key('onboarding_banner')), findsNothing);
     },
   );
@@ -352,7 +352,7 @@ void main() {
       // Se puede seguir explorando: Mi perfil es accesible y no vuelve al onboarding.
       await tester.tap(find.text('Mi perfil').first);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('logout_button')), findsOneWidget);
+      expect(find.byKey(const Key('profile_header')), findsOneWidget);
 
       // Y desde Inicio se retoma el onboarding.
       await tester.tap(find.text('Inicio').first);
@@ -375,6 +375,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Mi perfil').first);
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('profile_settings_button')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('logout_button')));
       await tester.pumpAndSettle();
 
@@ -396,7 +398,7 @@ void main() {
       await login(tester);
 
       expect(find.text('Cuéntanos tus gustos'), findsNothing);
-      expect(find.text('Listo para recomendar'), findsOneWidget);
+      expect(find.text('Pídenos una recomendación'), findsOneWidget);
       expect(api.calls, isNot(contains('GET /api/v1/movies/genres')));
     },
   );

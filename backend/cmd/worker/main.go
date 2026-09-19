@@ -11,6 +11,7 @@ import (
 
 	"backend/internal/likes"
 	"backend/internal/movies"
+	"backend/internal/profile"
 	"backend/internal/recommendations"
 )
 
@@ -58,12 +59,22 @@ func main() {
 		log.Fatalf("no se pudo conectar a Redis: %v", err)
 	}
 
+	tmdb := movies.NewTMDBProvider(tmdbToken)
+	if base := customBaseURL("TMDB_BASE_URL"); base != "" {
+		tmdb = movies.NewTMDBProviderWithBaseURL(tmdbToken, base)
+	}
+	var groq = recommendations.NewGroqProvider(groqKey, model)
+	if base := customBaseURL("GROQ_BASE_URL"); base != "" {
+		groq = recommendations.NewGroqProviderWithBaseURL(groqKey, model, base)
+	}
 	processor := recommendations.NewProcessor(recommendations.ProcessorDeps{
 		Repo:        recommendations.NewRepository(pool),
 		Queue:       recommendations.NewRedisQueue(rdb),
 		Likes:       likes.NewRepository(pool),
-		Suggester:   recommendations.NewGroqProvider(groqKey, model),
-		Resolver:    recommendations.NewResolver(movies.NewTMDBProvider(tmdbToken)),
+		Preferences: profile.NewRepository(pool),
+		Genres:      movies.NewService(tmdb),
+		Suggester:   groq,
+		Resolver:    recommendations.NewResolver(tmdb),
 		Limiter:     limiter,
 		MaxAttempts: attempts,
 	})

@@ -105,5 +105,115 @@
   "gateUnlockedTitle": "Listo para recomendar",
   "gateUnlockedBody": "Ya tienes suficientes películas favoritas.",
   "gateComingSoon": "Pedir una recomendación estará disponible en la próxima actualización.",
-  "gateRequestButton": "Pedir recomendación"
+  "gateRequestButton": "Pedir recomendación",
+  "appBrand": "Recomendador",
+  "homeSubtitle": "¿Qué tienes ganas de ver hoy?",
+  "recoTitle": "Pídenos una recomendación",
+  "recoSubtitle": "Elegimos una película para ti según tus gustos. Si quieres, cuéntanos qué buscas ahora.",
+  "recoMoodLabel": "¿Qué ánimo buscas?",
+  "moodFun": "Divertida",
+  "moodTense": "Tensa",
+  "moodEmotional": "Emotiva",
+  "moodThoughtful": "Para pensar",
+  "moodRelaxed": "Relajada",
+  "moodAdventurous": "Aventurera",
+  "recoDurationLabel": "Duración aproximada",
+  "durationShort": "Corta",
+  "durationMedium": "Media",
+  "durationLong": "Larga",
+  "durationShortHint": "menos de 90 min",
+  "durationMediumHint": "90–120 min",
+  "durationLongHint": "más de 120 min",
+  "recoNoteLabel": "Cuéntanos algo más (opcional)",
+  "recoNoteHint": "Por ejemplo: quiero algo para ver en familia.",
+  "requestRecommendationButton": "Pedir recomendación",
+  "recoErrorInvalid": "Revisa los datos de tu petición e inténtalo de nuevo.",
+  "recoErrorNotEnough": "Aún no tienes las películas favoritas necesarias.",
+  "statusPending": "En cola",
+  "statusProcessing": "Procesando",
+  "statusRetrying": "Reintentando",
+  "statusCompleted": "Completada",
+  "statusFailed": "Fallida",
+  "recoPendingBody": "Tu solicitud está en la cola. En unos segundos empezamos.",
+  "recoProcessingBody": "Estamos buscando la película ideal para ti…",
+  "recoRetryingBody": "Tuvimos un problema temporal y lo estamos reintentando (intento {attempt}).",
+  "@recoRetryingBody": {
+    "placeholders": {
+      "attempt": {
+        "type": "int"
+      }
+    }
+  },
+  "recoSlowBody": "Está tardando más de lo habitual. Puedes seguir usando la app: el resultado aparecerá aquí.",
+  "recoConnectionLost": "Perdimos la conexión con el servidor mientras esperábamos.",
+  "recoResumeButton": "Reintentar conexión",
+  "recoResultTitle": "Tu recomendación",
+  "recoWhyTitle": "¿Por qué esta película?",
+  "recoViewDetails": "Ver ficha",
+  "recoAskAnother": "Pedir otra",
+  "recoFailedTitle": "No pudimos generar la recomendación",
+  "recoFailedBody": "Ocurrió un problema al buscar tu película. Puedes intentarlo de nuevo.",
+  "recoTryAgain": "Intentar de nuevo",
+  "featuredTitle": "Destacadas",
+  "featuredSubtitle": "Populares ahora",
+  "featuredError": "No se pudieron cargar las películas destacadas.",
+  "detailRuntime": "{hours} h {minutes} min",
+  "@detailRuntime": {
+    "placeholders": {
+      "hours": {
+        "type": "int"
+      },
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "detailRuntimeShort": "{minutes} min",
+  "@detailRuntimeShort": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "detailOverviewTitle": "Sinopsis",
+  "detailNoOverview": "Sin sinopsis disponible.",
+  "detailTrailerButton": "Ver tráiler",
+  "detailTrailerUnavailable": "El tráiler no está disponible.",
+  "detailSearchTrailer": "Buscar en YouTube",
+  "detailAddFavorite": "Agregar a favoritas",
+  "detailRemoveFavorite": "Quitar de favoritas",
+  "detailClose": "Cerrar",
+  "detailLoadError": "No se pudo cargar la ficha.",
+  "profileSettingsTooltip": "Ajustes",
+  "settingsTitle": "Ajustes",
+  "settingsAccount": "Cuenta",
+  "settingsUser": "Usuario",
+  "settingsChangePassword": "Cambiar contraseña",
+  "settingsComingSoon": "Próximamente",
+  "profilePhotoSoon": "Foto de perfil (próximamente)",
+  "profilePreferencesTitle": "Preferencias de cine",
+  "profileEdit": "Editar",
+  "profileNoPreferences": "Todavía no definiste tus gustos.",
+  "profilePreferredGenres": "Te gustan",
+  "profileAvoidedGenres": "Prefieres evitar",
+  "profileDescriptionTitle": "Tu descripción",
+  "profileFavoritesTitle": "Películas favoritas",
+  "profileNoFavorites": "Todavía no tienes favoritas.",
+  "profileWatchedTitle": "Películas vistas y puntuaciones",
+  "profileWatchedSoon": "Próximamente: marca las películas que ya viste y puntúalas de 1 a 5 estrellas.",
+  "profileHistoryTitle": "Historial de recomendaciones",
+  "profileHistoryEmpty": "Todavía no pediste recomendaciones.",
+  "profileHistoryError": "No se pudo cargar el historial.",
+  "profileLoadError": "No se pudo cargar esta sección.",
+  "profileStats": "{favorites, plural, =0{Sin favoritas} =1{1 favorita} other{{favorites} favoritas}}",
+  "@profileStats": {
+    "placeholders": {
+      "favorites": {
+        "type": "int"
+      }
+    }
+  },
+  "editPreferencesTitle": "Editar preferencias",
+  "recoProgressTitle": "Preparando tu recomendación"
 }

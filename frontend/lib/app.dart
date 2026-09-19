@@ -24,7 +24,7 @@ class App extends ConsumerWidget {
         return const Locale('es');
       },
       onGenerateTitle: (context) => AppLocalizations.of(context).appTitle,
-      theme: AppTheme.light,
+      theme: AppTheme.dark,
     );
   }
 }

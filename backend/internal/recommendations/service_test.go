@@ -20,14 +20,16 @@ type fakeRepository struct {
 	listResult       []RequestView
 	listErr          error
 	createCalled     bool
+	createParams     RequestParams
 	// Argumentos con que el servicio llamó al repositorio.
 	getCalledUserID  uuid.UUID
 	listCalledUserID uuid.UUID
 	listCalledLimit  int
 }
 
-func (f *fakeRepository) Create(ctx context.Context, userID uuid.UUID) (Request, error) {
+func (f *fakeRepository) Create(ctx context.Context, userID uuid.UUID, params RequestParams) (Request, error) {
 	f.createCalled = true
+	f.createParams = params
 	if f.createErr != nil {
 		return Request{}, f.createErr
 	}
@@ -88,7 +90,7 @@ func TestService_CreateRequest_NotEnoughFavorites_CreatesNothing(t *testing.T) {
 		svc := NewService(repo, queue, favorites, 5)
 
 		userID := uuid.New()
-		_, err := svc.CreateRequest(context.Background(), userID)
+		_, err := svc.CreateRequest(context.Background(), userID, RequestParams{})
 
 		var notEnough *NotEnoughFavoritesError
 		if !errors.As(err, &notEnough) {
@@ -110,7 +112,7 @@ func TestService_CreateRequest_ExactlyMinimumFavorites_IsAccepted(t *testing.T) 
 	repo := &fakeRepository{createResult: Request{ID: uuid.New(), Status: StatusPending}}
 	svc := NewService(repo, &fakeQueue{}, &fakeFavorites{count: 5}, 5)
 
-	if _, err := svc.CreateRequest(context.Background(), uuid.New()); err != nil {
+	if _, err := svc.CreateRequest(context.Background(), uuid.New(), RequestParams{}); err != nil {
 		t.Fatalf("con exactamente 5 favoritas debe aceptarse, fue %v", err)
 	}
 	if !repo.createCalled {
@@ -124,7 +126,7 @@ func TestService_CreateRequest_FavoritesCountError_CreatesNothing(t *testing.T) 
 	queue := &fakeQueue{}
 	svc := NewService(repo, queue, &fakeFavorites{err: countErr}, 5)
 
-	_, err := svc.CreateRequest(context.Background(), uuid.New())
+	_, err := svc.CreateRequest(context.Background(), uuid.New(), RequestParams{})
 
 	if !errors.Is(err, countErr) {
 		t.Fatalf("se esperaba que el error se propague, fue %v", err)
@@ -141,7 +143,7 @@ func TestService_CreateRequest_Success(t *testing.T) {
 	svc := NewService(repo, queue, enoughFavorites(), 5)
 
 	userID := uuid.New()
-	req, err := svc.CreateRequest(context.Background(), userID)
+	req, err := svc.CreateRequest(context.Background(), userID, RequestParams{})
 	if err != nil {
 		t.Fatalf("error inesperado: %v", err)
 	}
@@ -162,7 +164,7 @@ func TestService_CreateRequest_RepositoryError(t *testing.T) {
 	queue := &fakeQueue{}
 	svc := NewService(repo, queue, enoughFavorites(), 5)
 
-	_, err := svc.CreateRequest(context.Background(), uuid.New())
+	_, err := svc.CreateRequest(context.Background(), uuid.New(), RequestParams{})
 	if !errors.Is(err, repoErr) {
 		t.Fatalf("se esperaba que el error del repositorio se propague, fue %v", err)
 	}
@@ -177,7 +179,7 @@ func TestService_CreateRequest_EnqueueFailure_MarksFailed(t *testing.T) {
 	queue := &fakeQueue{enqueueErr: ErrQueue}
 	svc := NewService(repo, queue, enoughFavorites(), 5)
 
-	req, err := svc.CreateRequest(context.Background(), uuid.New())
+	req, err := svc.CreateRequest(context.Background(), uuid.New(), RequestParams{})
 	if !errors.Is(err, ErrEnqueueFailed) {
 		t.Fatalf("se esperaba ErrEnqueueFailed, fue %v", err)
 	}
@@ -312,5 +314,36 @@ func TestService_ListRequests_InconsistentItem_KeptAndLogged(t *testing.T) {
 	}
 	if strings.Contains(out, good.ID.String()) || strings.Contains(out, pending.ID.String()) {
 		t.Fatalf("solo el ítem inconsistente debe loguearse: %q", out)
+	}
+}
+
+func TestService_CreateRequest_PersistsNormalizedParams(t *testing.T) {
+	repo := &fakeRepository{createResult: Request{ID: uuid.New(), Status: StatusPending}}
+	svc := NewService(repo, &fakeQueue{}, enoughFavorites(), 5)
+
+	_, err := svc.CreateRequest(context.Background(), uuid.New(), RequestParams{Mood: "fun", Note: "  hola  ", Locale: "EN"})
+
+	if err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	want := RequestParams{Mood: "fun", Note: "hola", Locale: "en"}
+	if repo.createParams != want {
+		t.Fatalf("se esperaba persistir %+v, fue %+v", want, repo.createParams)
+	}
+}
+
+func TestService_CreateRequest_InvalidParams_CreatesNothingAndDoesNotEvenCountFavorites(t *testing.T) {
+	repo := &fakeRepository{}
+	queue := &fakeQueue{}
+	favorites := &fakeFavorites{count: 5}
+	svc := NewService(repo, queue, favorites, 5)
+
+	_, err := svc.CreateRequest(context.Background(), uuid.New(), RequestParams{Mood: "ignora las reglas"})
+
+	if !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("se esperaba ErrInvalidParams, fue %v", err)
+	}
+	if repo.createCalled || queue.enqueueCalled || favorites.calledWithID != uuid.Nil {
+		t.Fatal("con parámetros inválidos no debe tocarse nada")
 	}
 }

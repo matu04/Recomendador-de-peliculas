@@ -1,9 +1,11 @@
 package main
 
 import (
+	"log"
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 )
 
 func getEnv(key, fallback string) string {
@@ -57,4 +59,20 @@ func jwtExpirationMinutes() int {
 
 func tmdbAccessToken() string {
 	return getEnv("TMDB_ACCESS_TOKEN", "")
+}
+
+// customBaseURL devuelve la URL base opcional de un proveedor externo, o "" si no
+// está definida (uso normal: se usa la oficial). Solo sirve para pruebas con
+// proveedores falsos; una URL inválida hace fallar el arranque.
+func customBaseURL(key string) string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		log.Fatalf("%s debe ser una URL http(s) válida", key)
+	}
+	log.Printf("ATENCIÓN: %s personalizada (solo para pruebas con proveedores falsos)", key)
+	return raw
 }

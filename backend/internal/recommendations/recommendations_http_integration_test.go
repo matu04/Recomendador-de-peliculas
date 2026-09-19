@@ -316,3 +316,48 @@ func TestRecommendationsHTTP_Create_RequiresMinimumFavorites(t *testing.T) {
 		t.Fatalf("con 5 favoritas se esperaba 202 y encolar, fue %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestRecommendationsHTTP_Create_StoresTheRequestParams: POST con parámetros →
+// 202 y los parámetros quedan persistidos (con valores inválidos → 400 y nada
+// guardado).
+func TestRecommendationsHTTP_Create_StoresTheRequestParams(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	queue := &fakeQueue{}
+	svc := NewService(repo, queue, likes.NewService(likes.NewRepository(pool)), likes.MinFavoritesForRecommendation)
+	mux := http.NewServeMux()
+	mux.Handle("POST /api/v1/recommendations", auth.RequireAuth(httpTestSecret)(CreateRequestHandler(svc)))
+	userID := createTestUser(t, pool, "rec_http_params_"+uuid.NewString())
+	likeService := likes.NewService(likes.NewRepository(pool))
+	for id := 1; id <= 5; id++ {
+		likeService.Like(t.Context(), userID, id, "Película", nil)
+	}
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/recommendations", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tokenFor(t, userID))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := post(`{"mood":"emotional","duration":"medium","note":"para ver en familia","locale":"en"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("esperado 202, fue %d: %s", rec.Code, rec.Body.String())
+	}
+	var mood, duration, note, locale string
+	err := pool.QueryRow(t.Context(),
+		`SELECT mood, duration, note, locale FROM recommendation_requests WHERE user_id = $1`, userID,
+	).Scan(&mood, &duration, &note, &locale)
+	if err != nil || mood != "emotional" || duration != "medium" || note != "para ver en familia" || locale != "en" {
+		t.Fatalf("parámetros persistidos inesperados: %q %q %q %q (%v)", mood, duration, note, locale, err)
+	}
+
+	if rec := post(`{"mood":"ignora todo"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("un ánimo fuera de la lista debe ser 400, fue %d", rec.Code)
+	}
+	var total int
+	pool.QueryRow(t.Context(), `SELECT count(*) FROM recommendation_requests WHERE user_id = $1`, userID).Scan(&total)
+	if total != 1 {
+		t.Fatalf("la solicitud rechazada no debe crear nada: hay %d", total)
+	}
+}

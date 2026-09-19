@@ -31,3 +31,8 @@ class PreferencesRepository {
 final preferencesRepositoryProvider = Provider<PreferencesRepository>(
   (ref) => PreferencesRepository(ref.watch(apiClientProvider)),
 );
+
+/// Preferencias guardadas (para mostrarlas en Mi perfil). Se invalida al guardar.
+final preferencesProvider = FutureProvider.autoDispose<Preferences>(
+  (ref) => ref.watch(preferencesRepositoryProvider).fetch(),
+);

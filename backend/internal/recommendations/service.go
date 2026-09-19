@@ -35,7 +35,7 @@ func (e *NotEnoughFavoritesError) Error() string {
 const historyLimit = 50
 
 type serviceRepository interface {
-	Create(ctx context.Context, userID uuid.UUID) (Request, error)
+	Create(ctx context.Context, userID uuid.UUID, params RequestParams) (Request, error)
 	MarkFailed(ctx context.Context, id uuid.UUID, lastError string) (bool, error)
 	GetByIDForUser(ctx context.Context, id, userID uuid.UUID) (RequestView, error)
 	ListByUser(ctx context.Context, userID uuid.UUID, limit int) ([]RequestView, error)
@@ -61,11 +61,16 @@ func NewService(repo serviceRepository, queue serviceQueue, favorites favoritesC
 	return &Service{repo: repo, queue: queue, favorites: favorites, minFavorites: minFavorites}
 }
 
-// CreateRequest exige el mínimo de favoritas, inserta la solicitud y la encola. Si el enqueue falla, la
+// CreateRequest valida los parámetros, exige el mínimo de favoritas, inserta la
+// solicitud (con sus parámetros) y la encola. Si el enqueue falla, la
 // solicitud queda persistida como FAILED (ver diseño aprobado en §5): no
 // se revierte el insert, para conservar un rastro auditable en lugar de
 // dejar un request "fantasma" en PENDING que nadie va a procesar nunca.
-func (s *Service) CreateRequest(ctx context.Context, userID uuid.UUID) (Request, error) {
+func (s *Service) CreateRequest(ctx context.Context, userID uuid.UUID, params RequestParams) (Request, error) {
+	params, err := params.normalize()
+	if err != nil {
+		return Request{}, err
+	}
 	count, err := s.favorites.Count(ctx, userID)
 	if err != nil {
 		return Request{}, err
@@ -74,7 +79,7 @@ func (s *Service) CreateRequest(ctx context.Context, userID uuid.UUID) (Request,
 		return Request{}, &NotEnoughFavoritesError{Current: count, Required: s.minFavorites}
 	}
 
-	req, err := s.repo.Create(ctx, userID)
+	req, err := s.repo.Create(ctx, userID, params)
 	if err != nil {
 		return Request{}, err
 	}

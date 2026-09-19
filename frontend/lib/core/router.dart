@@ -14,6 +14,9 @@ import '../features/shell/app_shell.dart';
 
 const _authPaths = {'/login', '/register'};
 
+/// Rutas a las que se puede volver tras cargar el estado del usuario.
+const _returnable = {'/home', '/profile'};
+
 final routerProvider = Provider<GoRouter>((ref) {
   // El router no se recrea al cambiar la sesión (perdería la navegación):
   // se le avisa con un Listenable para que reevalúe el redirect.
@@ -32,17 +35,28 @@ final routerProvider = Provider<GoRouter>((ref) {
         return _authPaths.contains(location) ? null : '/login';
       }
 
-      // Con sesión, el destino depende del estado que calcula el backend.
+      // Con sesión, el destino depende del estado que calcula el backend. Mientras
+      // se carga, se guarda la ruta pedida (por ejemplo al recargar en /profile)
+      // para volver a ella.
       final me = ref.read(meControllerProvider).value;
-      if (me == null) return location == '/splash' ? null : '/splash';
+      if (me == null) {
+        if (location == '/splash') return null;
+        final from = _returnable.contains(location) ? '?from=$location' : '';
+        return '/splash$from';
+      }
 
+      // El onboarding se ofrece al entrar (tras iniciar sesión o recargar), no en
+      // cualquier momento: quitar una favorita desde el perfil no debe expulsar
+      // al usuario de la pantalla en la que está.
+      final justEntered =
+          location == '/splash' || _authPaths.contains(location);
       final skipped = ref.read(onboardingSkippedProvider);
-      if (!me.onboardingCompleted && !skipped && location != '/onboarding') {
+      if (justEntered && !me.onboardingCompleted && !skipped) {
         return '/onboarding';
       }
-      return _authPaths.contains(location) || location == '/splash'
-          ? '/home'
-          : null;
+      if (!justEntered) return null;
+      final from = state.uri.queryParameters['from'];
+      return _returnable.contains(from) ? from : '/home';
     },
     routes: [
       GoRoute(path: '/login', builder: (context, state) => const LoginPage()),
@@ -53,7 +67,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/splash', builder: (context, state) => const SplashPage()),
       GoRoute(
         path: '/onboarding',
-        builder: (context, state) => const OnboardingPage(),
+        builder: (context, state) => OnboardingPage(
+          editingPreferences:
+              state.uri.queryParameters['edit'] == 'preferences',
+        ),
       ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) =>

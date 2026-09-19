@@ -36,6 +36,7 @@ func newIntegrationRig(t *testing.T, repo *Repository, requestID uuid.UUID) *int
 		resolver: &fakeResolver{log: log, steps: []resolveStep{{rec: goodRecommend}}},
 	}
 	r.p = NewProcessor(ProcessorDeps{
+		Preferences: &fakePreferences{}, Genres: &fakeGenres{},
 		Repo:      repo,
 		Queue:     r.queue,
 		Likes:     &fakeLikes{log: log, list: []likes.Like{{TMDBMovieID: 603, Title: "The Matrix"}}},

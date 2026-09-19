@@ -10,6 +10,7 @@ import (
 
 	"backend/internal/likes"
 	"backend/internal/movies"
+	"backend/internal/profile"
 )
 
 // claimTimeout es cuánto bloquea cada ciclo esperando un trabajo antes de
@@ -63,8 +64,24 @@ type likesReader interface {
 }
 
 type suggester interface {
-	Suggest(ctx context.Context, liked []likes.Like) (Suggestion, error)
+	Suggest(ctx context.Context, input SuggestionInput) (Suggestion, error)
 }
+
+// preferencesReader lee las preferencias del usuario (las del onboarding);
+// lo satisface *profile.Repository. found=false si nunca las guardó.
+type preferencesReader interface {
+	GetPreferences(ctx context.Context, userID uuid.UUID) (profile.Preferences, bool, error)
+}
+
+// genreNamer traduce IDs de género de TMDB a nombres. Lo satisface
+// *movies.Service, que cachea la lista en memoria.
+type genreNamer interface {
+	Genres(ctx context.Context, language string) ([]movies.Genre, error)
+}
+
+// genreNamesLanguage: los nombres de los géneros van al prompt siempre en
+// inglés, sin importar el idioma de la interfaz.
+const genreNamesLanguage = "en"
 
 type suggestionResolver interface {
 	Resolve(ctx context.Context, suggestion Suggestion, liked []likes.Like) (Recommendation, error)
@@ -77,12 +94,14 @@ type rateLimiter interface {
 
 // ProcessorDeps agrupa las dependencias del Processor.
 type ProcessorDeps struct {
-	Repo      processorRepository
-	Queue     processorQueue
-	Likes     likesReader
-	Suggester suggester
-	Resolver  suggestionResolver
-	Limiter   rateLimiter
+	Repo        processorRepository
+	Queue       processorQueue
+	Likes       likesReader
+	Preferences preferencesReader
+	Genres      genreNamer
+	Suggester   suggester
+	Resolver    suggestionResolver
+	Limiter     rateLimiter
 	// MaxAttempts es el máximo de intentos de procesamiento por request. Un
 	// valor <= 0 usa DefaultMaxAttempts.
 	MaxAttempts int
@@ -98,6 +117,8 @@ type Processor struct {
 	repo        processorRepository
 	queue       processorQueue
 	likes       likesReader
+	preferences preferencesReader
+	genres      genreNamer
 	suggester   suggester
 	resolver    suggestionResolver
 	limiter     rateLimiter
@@ -117,6 +138,8 @@ func NewProcessor(deps ProcessorDeps) *Processor {
 		repo:        deps.Repo,
 		queue:       deps.Queue,
 		likes:       deps.Likes,
+		preferences: deps.Preferences,
+		genres:      deps.Genres,
 		suggester:   deps.Suggester,
 		resolver:    deps.Resolver,
 		limiter:     deps.Limiter,
@@ -218,7 +241,14 @@ func (p *Processor) process(ctx context.Context, id uuid.UUID) (ack bool, err er
 			return p.fail(ctx, req, msgNoLikes)
 		}
 
-		rec, failure := p.generate(ctx, liked)
+		// Las preferencias se leen en cada intento (son una lectura barata) y un
+		// fallo de PostgreSQL es de infraestructura, igual que al leer las favoritas.
+		prefs, _, err := p.preferences.GetPreferences(ctx, req.UserID)
+		if err != nil {
+			return p.infraFailure(ctx, id, err)
+		}
+
+		rec, failure := p.generate(ctx, req, liked, prefs)
 		if failure == nil {
 			return p.complete(ctx, req, rec)
 		}
@@ -272,11 +302,15 @@ func (p *Processor) process(ctx context.Context, id uuid.UUID) (ack bool, err er
 // generate ejecuta los pasos externos de un intento: espera turno del rate
 // limiter, pide una Suggestion a Groq y la resuelve contra TMDB. El limiter
 // va ANTES de Groq y no se aplica a TMDB.
-func (p *Processor) generate(ctx context.Context, liked []likes.Like) (Recommendation, *attemptFailure) {
+func (p *Processor) generate(ctx context.Context, req Request, liked []likes.Like, prefs profile.Preferences) (Recommendation, *attemptFailure) {
+	input, err := p.suggestionInput(ctx, req, liked, prefs)
+	if err != nil {
+		return Recommendation{}, classifyAttemptError(err)
+	}
 	if err := p.limiter.Wait(ctx); err != nil {
 		return Recommendation{}, classifyAttemptError(err)
 	}
-	suggestion, err := p.suggester.Suggest(ctx, liked)
+	suggestion, err := p.suggester.Suggest(ctx, input)
 	if err != nil {
 		return Recommendation{}, classifyAttemptError(err)
 	}
@@ -285,6 +319,40 @@ func (p *Processor) generate(ctx context.Context, liked []likes.Like) (Recommend
 		return Recommendation{}, classifyAttemptError(err)
 	}
 	return rec, nil
+}
+
+// suggestionInput reúne lo que se le cuenta al modelo: favoritas, preferencias
+// (con los géneros ya traducidos a nombres) y los parámetros de esta solicitud.
+// La lista de géneros sale de la caché en memoria; si TMDB falla al pedirla, el
+// error es temporal (movies.ErrUpstream) y el intento se reintenta.
+func (p *Processor) suggestionInput(ctx context.Context, req Request, liked []likes.Like, prefs profile.Preferences) (SuggestionInput, error) {
+	input := SuggestionInput{Liked: liked, TasteDescription: prefs.TasteDescription, Params: req.Params}
+	if len(prefs.FavoriteGenreIDs) == 0 && len(prefs.AvoidedGenreIDs) == 0 {
+		return input, nil
+	}
+
+	genres, err := p.genres.Genres(ctx, genreNamesLanguage)
+	if err != nil {
+		return SuggestionInput{}, err
+	}
+	names := make(map[int]string, len(genres))
+	for _, g := range genres {
+		names[g.ID] = g.Name
+	}
+	input.FavoriteGenres = genreNames(prefs.FavoriteGenreIDs, names)
+	input.AvoidedGenres = genreNames(prefs.AvoidedGenreIDs, names)
+	return input, nil
+}
+
+// genreNames traduce IDs a nombres, omitiendo los IDs que TMDB ya no conoce.
+func genreNames(ids []int, names map[int]string) []string {
+	result := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if name, ok := names[id]; ok {
+			result = append(result, name)
+		}
+	}
+	return result
 }
 
 // complete persiste la recomendación y COMPLETED de forma atómica.

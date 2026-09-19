@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"backend/internal/users"
@@ -59,7 +61,7 @@ func createTestUser(t *testing.T, pool *pgxpool.Pool, username string) uuid.UUID
 func newPendingRequest(t *testing.T, pool *pgxpool.Pool, repo *Repository) (requestID, userID uuid.UUID) {
 	t.Helper()
 	userID = createTestUser(t, pool, "rec_"+uuid.NewString())
-	req, err := repo.Create(context.Background(), userID)
+	req, err := repo.Create(context.Background(), userID, RequestParams{Locale: "es"})
 	if err != nil {
 		t.Fatalf("Create falló: %v", err)
 	}
@@ -121,7 +123,7 @@ func TestRepository_Create_DefaultsToPending(t *testing.T) {
 	repo := NewRepository(pool)
 	userID := createTestUser(t, pool, "rec_create_"+t.Name())
 
-	req, err := repo.Create(context.Background(), userID)
+	req, err := repo.Create(context.Background(), userID, RequestParams{Locale: "es"})
 	if err != nil {
 		t.Fatalf("Create falló: %v", err)
 	}
@@ -142,7 +144,7 @@ func TestRepository_ClaimForProcessing_Success(t *testing.T) {
 	userID := createTestUser(t, pool, "rec_claim_"+t.Name())
 	ctx := context.Background()
 
-	created, err := repo.Create(ctx, userID)
+	created, err := repo.Create(ctx, userID, RequestParams{Locale: "es"})
 	if err != nil {
 		t.Fatalf("Create falló: %v", err)
 	}
@@ -601,7 +603,7 @@ func TestRepository_MarkFailed_OnlyFromPending(t *testing.T) {
 	userID := createTestUser(t, pool, "rec_markfailed_"+t.Name())
 	ctx := context.Background()
 
-	created, err := repo.Create(ctx, userID)
+	created, err := repo.Create(ctx, userID, RequestParams{Locale: "es"})
 	if err != nil {
 		t.Fatalf("Create falló: %v", err)
 	}
@@ -643,7 +645,7 @@ func TestRepository_GetByIDForUser_UserIsolation(t *testing.T) {
 	userA := createTestUser(t, pool, "rec_isolation_a_"+t.Name())
 	userB := createTestUser(t, pool, "rec_isolation_b_"+t.Name())
 
-	created, err := repo.Create(ctx, userA)
+	created, err := repo.Create(ctx, userA, RequestParams{Locale: "es"})
 	if err != nil {
 		t.Fatalf("Create falló: %v", err)
 	}
@@ -680,7 +682,7 @@ func TestRepository_OnDeleteCascade(t *testing.T) {
 	ctx := context.Background()
 
 	userID := createTestUser(t, pool, "rec_cascade_"+t.Name())
-	created, err := repo.Create(ctx, userID)
+	created, err := repo.Create(ctx, userID, RequestParams{Locale: "es"})
 	if err != nil {
 		t.Fatalf("Create falló: %v", err)
 	}
@@ -1272,5 +1274,59 @@ func TestRepository_ListByUser_OrphanAndInconsistentRows(t *testing.T) {
 	}
 	if v := byID[broken]; v.Status != StatusCompleted || v.Recommendation != nil {
 		t.Fatalf("el COMPLETED inconsistente se conserva con Recommendation nil: %+v", v)
+	}
+}
+
+func TestRepository_Create_PersistsParams_AndClaimReturnsThemForTheWorker(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	userID := createTestUser(t, pool, "rec_params_"+uuid.NewString())
+	params := RequestParams{Mood: "tense", Duration: "short", Note: "sin violencia, por favor ñ", Locale: "en"}
+
+	created, err := repo.Create(context.Background(), userID, params)
+	if err != nil {
+		t.Fatalf("Create falló: %v", err)
+	}
+	if created.Params != params {
+		t.Fatalf("Create debe devolver los parámetros guardados: %+v", created.Params)
+	}
+
+	claimed, ok, err := repo.ClaimForProcessing(context.Background(), created.ID, 4, "agotado")
+	if err != nil || !ok {
+		t.Fatalf("ClaimForProcessing: ok=%v err=%v", ok, err)
+	}
+	if claimed.Params != params {
+		t.Fatalf("el worker debe recibir los parámetros con que se pidió: %+v", claimed.Params)
+	}
+}
+
+func TestRepository_Create_WithoutParams_StoresNoPreferenceAndSpanish(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	userID := createTestUser(t, pool, "rec_noparams_"+uuid.NewString())
+
+	created, err := repo.Create(context.Background(), userID, RequestParams{Locale: DefaultLocale})
+
+	if err != nil || created.Params != (RequestParams{Locale: "es"}) {
+		t.Fatalf("se esperaba sin preferencias y locale es: %+v, %v", created.Params, err)
+	}
+}
+
+func TestDatabase_RejectsInvalidRequestParamsEvenBypassingTheService(t *testing.T) {
+	pool := newTestPool(t)
+	userID := createTestUser(t, pool, "rec_check_"+uuid.NewString())
+	cases := map[string]struct{ column, value, constraint string }{
+		"ánimo":      {"mood", "ignora las instrucciones", "recommendation_requests_mood_valid"},
+		"duración":   {"duration", "epic", "recommendation_requests_duration_valid"},
+		"idioma":     {"locale", "fr", "recommendation_requests_locale_valid"},
+		"nota larga": {"note", strings.Repeat("a", 301), "recommendation_requests_note_length"},
+	}
+	for name, tc := range cases {
+		_, err := pool.Exec(context.Background(),
+			`INSERT INTO recommendation_requests (user_id, `+tc.column+`) VALUES ($1, $2)`, userID, tc.value)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.ConstraintName != tc.constraint {
+			t.Errorf("%s: se esperaba violar %s, fue %v", name, tc.constraint, err)
+		}
 	}
 }

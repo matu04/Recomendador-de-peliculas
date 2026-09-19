@@ -1,9 +1,11 @@
 package recommendations
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"time"
@@ -14,9 +16,21 @@ import (
 )
 
 type recommendationsService interface {
-	CreateRequest(ctx context.Context, userID uuid.UUID) (Request, error)
+	CreateRequest(ctx context.Context, userID uuid.UUID, params RequestParams) (Request, error)
 	GetRequest(ctx context.Context, userID, requestID uuid.UUID) (RequestView, error)
 	ListRequests(ctx context.Context, userID uuid.UUID) ([]RequestView, error)
+}
+
+// maxCreateBodyBytes acota el body de POST /recommendations (la nota admite 300
+// caracteres; el resto son valores cortos).
+const maxCreateBodyBytes = 4 << 10
+
+// createRequest es el body opcional de POST /recommendations.
+type createRequest struct {
+	Mood     string `json:"mood"`
+	Duration string `json:"duration"`
+	Note     string `json:"note"`
+	Locale   string `json:"locale"`
 }
 
 type createResponse struct {
@@ -94,8 +108,17 @@ func CreateRequestHandler(svc recommendationsService) http.HandlerFunc {
 			return
 		}
 
-		req, err := svc.CreateRequest(r.Context(), userID)
+		params, ok := readCreateParams(w, r)
+		if !ok {
+			return
+		}
+
+		req, err := svc.CreateRequest(r.Context(), userID, params)
 		if err != nil {
+			if errors.Is(err, ErrInvalidParams) {
+				writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
+				return
+			}
 			var notEnough *NotEnoughFavoritesError
 			if errors.As(err, &notEnough) {
 				writeJSON(w, http.StatusUnprocessableEntity, notEnoughFavoritesResponse{
@@ -123,6 +146,28 @@ func CreateRequestHandler(svc recommendationsService) http.HandlerFunc {
 			Status:    string(req.Status),
 		})
 	}
+}
+
+// readCreateParams lee el body opcional: sin body equivale a "sin preferencias".
+// Un body inválido, con campos desconocidos o demasiado grande es 400.
+func readCreateParams(w http.ResponseWriter, r *http.Request) (RequestParams, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCreateBodyBytes))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "cuerpo de la petición inválido"})
+		return RequestParams{}, false
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return RequestParams{}, true
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	var req createRequest
+	if err := decoder.Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "cuerpo de la petición inválido"})
+		return RequestParams{}, false
+	}
+	return RequestParams{Mood: req.Mood, Duration: req.Duration, Note: req.Note, Locale: req.Locale}, true
 }
 
 // GetRequestHandler devuelve el estado de una solicitud y, si está COMPLETED,
