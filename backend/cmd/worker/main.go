@@ -78,6 +78,7 @@ func main() {
 		Watched:     watched.NewRepository(pool),
 		Interests:   interests.NewRepository(pool),
 		Feedback:    recommendationRepo,
+		Recommended: recommendationRepo,
 		Preferences: profile.NewRepository(pool),
 		Genres:      movies.NewService(tmdb).WithGenreCache(movies.NewRedisGenreCache(rdb)),
 		Suggester:   groq,

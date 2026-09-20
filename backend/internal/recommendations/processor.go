@@ -61,6 +61,12 @@ type processorQueue interface {
 	ReclaimAbandoned(ctx context.Context) (int, error)
 }
 
+// recommendedReader lee las películas ya recomendadas con los mismos criterios; lo
+// satisface *Repository. Es opcional en ProcessorDeps.
+type recommendedReader interface {
+	ListRecommendedByCriteria(ctx context.Context, userID uuid.UUID, params RequestParams) ([]int, error)
+}
+
 // interestsReader lee la colección "Me interesa"; lo satisface
 // *interests.Repository.
 type interestsReader interface {
@@ -114,12 +120,14 @@ type rateLimiter interface {
 
 // ProcessorDeps agrupa las dependencias del Processor.
 type ProcessorDeps struct {
-	Repo        processorRepository
-	Queue       processorQueue
-	Likes       likesReader
-	Watched     watchedReader
-	Interests   interestsReader
-	Feedback    feedbackReader
+	Repo      processorRepository
+	Queue     processorQueue
+	Likes     likesReader
+	Watched   watchedReader
+	Interests interestsReader
+	Feedback  feedbackReader
+	// Recommended es opcional: sin él no se excluyen las ya recomendadas.
+	Recommended recommendedReader
 	Preferences preferencesReader
 	Genres      genreNamer
 	Suggester   suggester
@@ -143,6 +151,7 @@ type Processor struct {
 	watched     watchedReader
 	interests   interestsReader
 	feedback    feedbackReader
+	recommended recommendedReader
 	preferences preferencesReader
 	genres      genreNamer
 	suggester   suggester
@@ -167,6 +176,7 @@ func NewProcessor(deps ProcessorDeps) *Processor {
 		watched:     deps.Watched,
 		interests:   deps.Interests,
 		feedback:    deps.Feedback,
+		recommended: deps.Recommended,
 		preferences: deps.Preferences,
 		genres:      deps.Genres,
 		suggester:   deps.Suggester,
@@ -296,7 +306,15 @@ func (p *Processor) process(ctx context.Context, id uuid.UUID) (ack bool, err er
 			return p.infraFailure(ctx, id, err)
 		}
 
-		taste := userTaste{Liked: liked, Watched: watchedMovies, Interested: interested, Feedback: feedback, Prefs: prefs}
+		var recommended []int
+		if p.recommended != nil {
+			recommended, err = p.recommended.ListRecommendedByCriteria(ctx, req.UserID, req.Params)
+			if err != nil {
+				return p.infraFailure(ctx, id, err)
+			}
+		}
+
+		taste := userTaste{Liked: liked, Watched: watchedMovies, Interested: interested, Feedback: feedback, Recommended: recommended, Prefs: prefs}
 		rec, failure := p.generate(ctx, req, taste, rejected)
 		if failure == nil {
 			return p.complete(ctx, req, rec)
@@ -358,7 +376,9 @@ type userTaste struct {
 	Watched    []watched.Watch
 	Interested []interests.Interest
 	Feedback   []FeedbackEntry
-	Prefs      profile.Preferences
+	// Recommended son los ids ya recomendados con los mismos criterios que la solicitud.
+	Recommended []int
+	Prefs       profile.Preferences
 }
 
 // exclusions son las películas que no se pueden recomendar: favoritas, vistas y
@@ -366,7 +386,7 @@ type userTaste struct {
 // interesa" (exclusión suave: se levanta si la petición pide justo esa
 // película) y lo que la petición pide evitar. note es la petición del usuario.
 func (t userTaste) exclusions(note string) Exclusions {
-	ex := Exclusions{Note: note}
+	ex := Exclusions{Note: note, RecommendedIDs: t.Recommended}
 	for _, i := range t.Interested {
 		ex.InterestedIDs = append(ex.InterestedIDs, i.TMDBMovieID)
 	}
@@ -550,7 +570,7 @@ func classifyAttemptError(err error) *attemptFailure {
 		return &attemptFailure{retryable: true, category: categoryAvoidedGenre, cause: err}
 	case errors.Is(err, ErrMovieNotResolved), errors.Is(err, ErrAlreadyLiked),
 		errors.Is(err, ErrAlreadyWatched), errors.Is(err, ErrNotInterested),
-		errors.Is(err, ErrAlreadyInterested), errors.Is(err, ErrExcludedByNote):
+		errors.Is(err, ErrAlreadyInterested), errors.Is(err, ErrAlreadyRecommended), errors.Is(err, ErrExcludedByNote):
 		return &attemptFailure{retryable: true, category: categoryUnusableSuggestion, cause: err}
 	case errors.Is(err, movies.ErrUpstreamPermanent):
 		return &attemptFailure{category: "error definitivo de TMDB", cause: err}

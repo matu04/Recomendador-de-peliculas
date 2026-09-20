@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/theme/app_tokens.dart';
@@ -10,6 +11,7 @@ import '../../l10n/app_localizations.dart';
 import '../favorites/favorites_controller.dart';
 import '../interests/interest_toggle_button.dart';
 import '../recommendations/recommendation.dart';
+import '../recommendations/recommendation_controller.dart';
 import '../recommendations/recommendation_reasoning.dart';
 import '../watched/watched_controls.dart';
 import 'movie.dart';
@@ -196,6 +198,25 @@ class _Layout extends ConsumerWidget {
                   source: reasoning!,
                   textKey: const Key('detail_reasoning'),
                 ),
+                // Desde el historial: repetir los criterios de ESA solicitud.
+                if (reasoning!.repeatParams != null) ...[
+                  const SizedBox(height: AppSpacing.md),
+                  OutlinedButton.icon(
+                    key: const Key('detail_repeat_criteria_button'),
+                    icon: const Icon(Icons.refresh_rounded, size: 20),
+                    label: Text(l10n.recoRepeatFromHistory),
+                    onPressed: () {
+                      final params = reasoning!.repeatParams!;
+                      final controller = ref.read(
+                        recommendationControllerProvider.notifier,
+                      );
+                      final router = GoRouter.of(context);
+                      Navigator.of(context).pop();
+                      router.go('/home');
+                      controller.repeat(params);
+                    },
+                  ),
+                ],
               ],
             ),
           ),

@@ -54,6 +54,16 @@ type requestResponse struct {
 	Recommendation *recommendationResponse `json:"recommendation"`
 	// Feedback: true "me interesa", false "no me interesa", null sin opinión.
 	Feedback *bool `json:"feedback"`
+	// Params son los criterios con que se pidió (para poder repetirlos).
+	Params paramsResponse `json:"params"`
+}
+
+// paramsResponse son los criterios de la solicitud; "" = sin preferencia.
+type paramsResponse struct {
+	Mood     string `json:"mood"`
+	Duration string `json:"duration"`
+	Note     string `json:"note"`
+	Locale   string `json:"locale"`
 }
 
 // recommendationResponse es el snapshot mínimo de la película recomendada.
@@ -85,6 +95,12 @@ func toRequestResponse(view RequestView) requestResponse {
 		CreatedAt: view.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt: view.UpdatedAt.UTC().Format(time.RFC3339),
 		Feedback:  view.Feedback,
+		Params: paramsResponse{
+			Mood:     view.Params.Mood,
+			Duration: view.Params.Duration,
+			Note:     view.Params.Note,
+			Locale:   view.Params.Locale,
+		},
 	}
 	if view.Recommendation != nil {
 		resp.Recommendation = &recommendationResponse{

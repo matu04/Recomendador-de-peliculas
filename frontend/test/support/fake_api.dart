@@ -311,7 +311,7 @@ class FakeApi {
         if (failInterests) return _json(500, {'error': 'error interno'});
         return _json(200, {'interests': interests});
       case 'POST /api/v1/recommendations':
-        return _createRecommendation();
+        return _createRecommendation(request);
       case 'GET /api/v1/recommendations':
         if (failHistory) {
           return _json(500, {'error': 'error interno'});
@@ -532,7 +532,7 @@ class FakeApi {
     return null;
   }
 
-  http.Response _createRecommendation() {
+  http.Response _createRecommendation(http.Request httpRequest) {
     if (createNetworkFailure) {
       throw http.ClientException('sin red');
     }
@@ -542,7 +542,16 @@ class FakeApi {
     }
     final id = 'req-${++_requestCounter}';
     final now = DateTime.now().toUtc().toIso8601String();
+    final sent = httpRequest.bodyBytes.isEmpty
+        ? <String, dynamic>{}
+        : jsonDecode(httpRequest.body) as Map<String, dynamic>;
     requests.insert(0, {
+      'params': {
+        'mood': sent['mood'] ?? '',
+        'duration': sent['duration'] ?? '',
+        'note': sent['note'] ?? '',
+        'locale': sent['locale'] ?? 'es',
+      },
       'request_id': id,
       'status': 'PENDING',
       'attempts': 0,
@@ -573,7 +582,9 @@ class FakeApi {
       item['status'] = status;
       item['attempts'] = status == 'RETRYING' ? 2 : 1;
       if (status == 'COMPLETED') {
-        item['recommendation'] = recommendedMovie;
+        item['recommendation'] = nextRecommendations.isEmpty
+            ? recommendedMovie
+            : nextRecommendations.removeAt(0);
       }
       if (status == 'FAILED') {
         item['last_error'] =
@@ -629,6 +640,10 @@ class FakeApi {
     };
   }
 
+  /// Películas que el backend falso recomienda, en orden, a las solicitudes que
+  /// se completan; cuando se agotan, recomienda [recommendedMovie].
+  final nextRecommendations = <Map<String, dynamic>>[];
+
   /// La película que "recomienda" el backend falso.
   static const recommendedMovie = {
     'tmdb_movie_id': 335984,
@@ -682,6 +697,7 @@ class FakeApi {
     DateTime? createdAt,
     int attempts = 1,
     bool? feedback,
+    Map<String, dynamic>? params,
   }) {
     final at = (createdAt ?? DateTime.now()).toUtc().toIso8601String();
     return {
@@ -693,6 +709,8 @@ class FakeApi {
       'updated_at': at,
       'recommendation': recommendation,
       'feedback': feedback,
+      'params':
+          params ?? {'mood': '', 'duration': '', 'note': '', 'locale': 'es'},
     };
   }
 

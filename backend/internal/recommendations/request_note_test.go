@@ -236,3 +236,17 @@ func TestProcessor_RequestAndInterestsReachTheModelAndTheResolver(t *testing.T) 
 		t.Fatalf("el resolver debe recibir la petición y las de interés: %+v", ex)
 	}
 }
+
+func TestResolver_AlreadyRecommendedWithSameCriteria_IsExcludedUnlessAskedDirectly(t *testing.T) {
+	cands := []movies.SearchCandidate{cand(7, "Barbie", "2023-07-19", 9000)}
+	ex := Exclusions{RecommendedIDs: []int{7}}
+
+	if _, err := resolveExcluding(t, &recordingPicker{}, cands, suggestionOf("Barbie", 2023), ex); err != ErrAlreadyRecommended {
+		t.Fatalf("repetir criterios debe proponer otra película: %v", err)
+	}
+	direct := suggestionOf("Barbie", 2023)
+	direct.DirectRequest = true
+	if rec, err := resolveExcluding(t, &recordingPicker{}, cands, direct, ex); err != nil || rec.TMDBMovieID != 7 {
+		t.Fatalf("un pedido directo levanta la exclusión suave: %+v, %v", rec, err)
+	}
+}

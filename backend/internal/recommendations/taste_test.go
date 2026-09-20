@@ -156,7 +156,7 @@ func TestProcessor_PassesExclusionsAndSignalsToResolverAndModel(t *testing.T) {
 }
 
 func TestProcessor_ExcludedByWatchedOrFeedback_IsRejectedRetriedAndBounded(t *testing.T) {
-	for name, cause := range map[string]error{"vista": ErrAlreadyWatched, "no me interesa": ErrNotInterested, "ya guardada en me interesa": ErrAlreadyInterested, "excluida por la petición": ErrExcludedByNote} {
+	for name, cause := range map[string]error{"vista": ErrAlreadyWatched, "no me interesa": ErrNotInterested, "ya guardada en me interesa": ErrAlreadyInterested, "excluida por la petición": ErrExcludedByNote, "ya recomendada con los mismos criterios": ErrAlreadyRecommended} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			h.groq.steps = []suggestStep{

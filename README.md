@@ -54,7 +54,8 @@ Implementado y verificado hasta el momento:
   de una película con su tráiler.
 - Frontend Flutter Web (`frontend/`) con estética cinematográfica oscura:
   registro, login, onboarding, Inicio (formulario de recomendación con
-  estados, resultado con explicación y tres destacadas de TMDB), fichas de
+  estados, resultado con explicación, "Repetir criterios" y "Nueva
+  recomendación", y destacadas de TMDB), fichas de
   película con tráiler y Mi perfil (preferencias, favoritas, historial y
   ajustes). Español (idioma por defecto) e inglés, responsive; la elección se
   guarda en el navegador o dispositivo y no se pisa al iniciar sesión. Los pósters
@@ -646,7 +647,8 @@ clave se puede borrar sin pérdida.
     "reasoning_language": "es",
     "translation_status": "READY"
   },
-  "feedback": null
+  "feedback": null,
+  "params": { "mood": "", "duration": "", "note": "", "locale": "es" }
 }
 ```
 
@@ -654,6 +656,11 @@ clave se puede borrar sin pérdida.
   estado distinto de `COMPLETED`.
 - `feedback` también: `true` ("me interesa"), `false` ("no me interesa") o
   `null` (sin opinión, o sin recomendación).
+- `params` son los criterios con que se pidió la solicitud (`""` = sin
+  preferencia). El frontend los usa para **Repetir criterios**: crea una
+  solicitud nueva con esos mismos valores (ánimo, duración, nota e idioma de la
+  solicitud), no con lo que haya en el formulario. Solo se leen las solicitudes
+  propias: el `user_id` sale del token.
 - `?language=es|en` (opcional) pide la explicación en ese idioma; sin él llega en
   el que se generó (`locale` de la solicitud). Ver "Traducción de la
   explicación". `400` si el idioma es inválido.
@@ -720,6 +727,17 @@ recomendación se leen con **una sola consulta** (`LEFT JOIN`, sin N+1),
 así que siempre son coherentes entre sí; como `recommendations.request_id`
 es único, no hay duplicados, y la recomendación solo se une cuando la
 solicitud está `COMPLETED`.
+
+### Repetir criterios
+
+Repetir es una solicitud normal (`POST /recommendations` con los mismos
+`mood`, `duration`, `note` y `locale`): pasa por Redis, el worker y Groq, y genera
+una película y una explicación nuevas; la anterior queda en el historial. El
+worker excluye, además de las reglas de siempre, las películas que ya se le
+recomendaron al usuario **con el mismo ánimo, duración y nota** (por ID de TMDB;
+el idioma no cuenta), así que repetir no devuelve la misma película. Es una
+exclusión suave: se levanta si la nota pide exactamente esa película. No hay
+migración: se calcula con las columnas ya existentes.
 
 ### Traducción de la explicación
 

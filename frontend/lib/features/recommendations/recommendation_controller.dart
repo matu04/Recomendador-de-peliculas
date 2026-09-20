@@ -33,6 +33,8 @@ class RecommendationFlow {
     bool? connectionLost,
   }) => RecommendationFlow(
     request: request ?? this.request,
+    submitting: submitting,
+    error: error,
     connectionLost: connectionLost ?? this.connectionLost,
   );
 }
@@ -84,10 +86,25 @@ class RecommendationController extends Notifier<RecommendationFlow> {
     }
   }
 
-  Future<void> submit(RecommendationParams params) async {
+  Future<void> submit(RecommendationParams params) => _create(params);
+
+  /// Pide otra recomendación con los mismos criterios de una solicitud anterior
+  /// ([params], los que guardó el servidor). Pasa por el flujo normal: el worker
+  /// genera con Groq una película y una explicación nuevas. Mientras se crea, el
+  /// resultado actual sigue en pantalla y, si falla, no se pierde.
+  Future<void> repeat(RecommendationParams params) =>
+      _create(params, keepCurrent: true);
+
+  Future<void> _create(
+    RecommendationParams params, {
+    bool keepCurrent = false,
+  }) async {
+    // Una sola solicitud a la vez: ignora toques repetidos mientras se crea o se
+    // procesa una.
     if (state.submitting || (state.request?.status.isActive ?? false)) return;
     final generation = _generation;
-    state = const RecommendationFlow(submitting: true);
+    final current = keepCurrent ? state.request : null;
+    state = RecommendationFlow(request: current, submitting: true);
     try {
       final request = await ref
           .read(recommendationsRepositoryProvider)
@@ -97,7 +114,7 @@ class RecommendationController extends Notifier<RecommendationFlow> {
       _startPolling();
     } on ApiException catch (e) {
       if (_stale(generation)) return;
-      state = RecommendationFlow(error: _errorFor(e));
+      state = RecommendationFlow(request: current, error: _errorFor(e));
       if (e.code == 'not_enough_favorites') {
         // Las favoritas cambiaron desde otro lado: reflejarlo en el bloqueo.
         unawaited(
@@ -186,8 +203,10 @@ class RecommendationController extends Notifier<RecommendationFlow> {
     ref.invalidate(interestsControllerProvider);
   }
 
-  /// Descarta el resultado (o el error) y vuelve al formulario.
+  /// Descarta el resultado (o el error) y vuelve al formulario. No pide nada.
+  /// Se ignora mientras se está creando una solicitud.
   void reset() {
+    if (state.submitting) return;
     _timer?.cancel();
     state = const RecommendationFlow();
   }

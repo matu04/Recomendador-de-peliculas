@@ -155,3 +155,43 @@ func TestTranslationQueue_EnqueueClaimRoundtrip(t *testing.T) {
 		t.Fatalf("un mensaje inválido debe descartarse con error, no procesarse (ok=%v err=%v)", ok, err)
 	}
 }
+
+func TestRepository_ViewIncludesCriteria_AndRecommendedByCriteriaIsPerUserAndPerCriteria(t *testing.T) {
+	pool := newTestPool(t)
+	repo := NewRepository(pool)
+	owner, other := newUser(t, pool), newUser(t, pool)
+	ctx := context.Background()
+
+	insert := func(user uuid.UUID, params RequestParams, movieID int) uuid.UUID {
+		req, err := repo.Create(ctx, user, params)
+		if err != nil {
+			t.Fatalf("error inesperado: %v", err)
+		}
+		pool.Exec(ctx, `UPDATE recommendation_requests SET status = 'COMPLETED' WHERE id = $1`, req.ID)
+		insertRecommendationFor(t, pool, req.ID, movieID, "Película", nil, "motivo")
+		return req.ID
+	}
+	criteria := RequestParams{Mood: "scare", Duration: "short", Note: "algo corto", Locale: "es"}
+	first := insert(owner, criteria, 100)
+	insert(owner, RequestParams{Mood: "scare", Duration: "short", Note: "algo corto", Locale: "en"}, 101) // otro idioma: mismos criterios
+	insert(owner, RequestParams{Mood: "laugh", Duration: "short", Note: "algo corto", Locale: "es"}, 102) // otro ánimo
+	insert(other, criteria, 103)                                                                          // otro usuario
+
+	view, err := repo.GetByIDForUser(ctx, first, owner)
+	if err != nil || view.Params != criteria {
+		t.Fatalf("la vista debe traer los criterios de SU solicitud: %+v (%v)", view.Params, err)
+	}
+	if _, err := repo.GetByIDForUser(ctx, first, other); err != ErrNotFound {
+		t.Fatalf("otro usuario no puede leer los criterios ajenos: %v", err)
+	}
+
+	ids, err := repo.ListRecommendedByCriteria(ctx, owner, criteria)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("solo las del mismo usuario y criterios (idioma aparte): %v (%v)", ids, err)
+	}
+	for _, id := range ids {
+		if id != 100 && id != 101 {
+			t.Fatalf("id inesperado %d en %v", id, ids)
+		}
+	}
+}

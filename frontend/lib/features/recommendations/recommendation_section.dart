@@ -28,6 +28,7 @@ class RecommendationSection extends ConsumerWidget {
             requestId: request.requestId,
             movie: request.recommendation!,
             feedback: request.feedback,
+            params: request.params,
           ),
         RecommendationStatus.completed ||
         RecommendationStatus.failed => const RecommendationFailedCard(),

@@ -353,7 +353,7 @@ void main() {
   });
 
   testWidgets(
-    'Ver ficha muestra la explicación; Pedir otra vuelve al formulario',
+    'Ver ficha muestra la explicación; Nueva recomendación vuelve al formulario',
     (tester) async {
       final api = completedUser()..pollScript = ['COMPLETED'];
       await pumpApp(tester, api, loggedIn: true);
@@ -369,10 +369,14 @@ void main() {
       await tester.tap(find.byKey(const Key('detail_close_button')));
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.byKey(const Key('ask_another_button')));
-      await tester.tap(find.byKey(const Key('ask_another_button')));
+      await tester.ensureVisible(
+        find.byKey(const Key('new_recommendation_button')),
+      );
+      await tester.tap(find.byKey(const Key('new_recommendation_button')));
       await flush(tester);
       expect(find.byKey(const Key('recommendation_form')), findsOneWidget);
+      // Volver al formulario no pide nada.
+      expect(api.count('POST /api/v1/recommendations'), 1);
     },
   );
 

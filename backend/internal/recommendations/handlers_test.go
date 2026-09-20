@@ -655,3 +655,15 @@ func TestGetRequestHandler_LanguageParam_IsForwardedAndValidated(t *testing.T) {
 		t.Fatalf("idioma inválido: se esperaba 400, fue %d", rec.Code)
 	}
 }
+
+func TestRequestResponse_IncludesTheCriteriaOfTheRequest(t *testing.T) {
+	view := RequestView{Request: Request{Status: StatusCompleted, Params: RequestParams{Mood: "scare", Duration: "short", Note: "algo corto", Locale: "en"}}}
+
+	body, err := json.Marshal(toRequestResponse(view))
+	if err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	if !strings.Contains(string(body), `"params":{"mood":"scare","duration":"short","note":"algo corto","locale":"en"}`) {
+		t.Fatalf("la respuesta debe incluir los criterios de la solicitud: %s", body)
+	}
+}

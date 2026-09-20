@@ -8,6 +8,7 @@ import '../../core/widgets/inline_message.dart';
 import '../../l10n/app_localizations.dart';
 import 'recommendation.dart';
 import 'recommendation_controller.dart';
+import 'section_reveal.dart';
 
 /// Formulario para pedir una recomendación. Todo es opcional: sin tocar nada se
 /// pide una recomendación según los gustos guardados.
@@ -39,6 +40,10 @@ class _RecommendationFormState extends ConsumerState<RecommendationForm> {
   String? _mood;
   String? _duration;
 
+  // Entre el toque y el inicio de la solicitud se desplaza la pantalla hacia el
+  // bloque: mientras tanto el botón ya muestra la carga y no admite otro toque.
+  bool _starting = false;
+
   @override
   void dispose() {
     _note.dispose();
@@ -58,18 +63,21 @@ class _RecommendationFormState extends ConsumerState<RecommendationForm> {
     _ => l10n.moodScare,
   };
 
-  void _submit() {
+  Future<void> _submit() async {
+    if (_starting) return;
     final locale = Localizations.localeOf(context).languageCode;
-    ref
-        .read(recommendationControllerProvider.notifier)
-        .submit(
-          RecommendationParams(
-            mood: _mood,
-            duration: _duration,
-            note: _note.text,
-            locale: locale,
-          ),
-        );
+    final params = RecommendationParams(
+      mood: _mood,
+      duration: _duration,
+      note: _note.text,
+      locale: locale,
+    );
+    final controller = ref.read(recommendationControllerProvider.notifier);
+    setState(() => _starting = true);
+    await revealSection(context);
+    if (!mounted) return;
+    setState(() => _starting = false);
+    await controller.submit(params);
   }
 
   @override
@@ -244,7 +252,7 @@ class _RecommendationFormState extends ConsumerState<RecommendationForm> {
                 key: const Key('request_recommendation_button'),
                 label: l10n.requestRecommendationButton,
                 icon: Icons.auto_awesome_rounded,
-                loading: flow.submitting,
+                loading: flow.submitting || _starting,
                 onPressed: _submit,
               );
               // En móvil el botón ocupa todo el ancho: es la acción principal.

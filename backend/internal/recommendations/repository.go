@@ -202,7 +202,8 @@ func (r *Repository) Complete(ctx context.Context, id uuid.UUID, rec Recommendat
 //   - El aislamiento por usuario (WHERE r.user_id) es parte de la propia
 //     sentencia: nunca se filtra después en Go.
 const requestViewSelect = `SELECT r.id, r.user_id, r.status, r.attempts, r.last_error, r.created_at, r.updated_at,
-		rec.tmdb_movie_id, rec.title, rec.poster_path, rec.reasoning, fb.is_positive, rec.id, r.locale
+		rec.tmdb_movie_id, rec.title, rec.poster_path, rec.reasoning, fb.is_positive, rec.id,
+		r.mood, r.duration, r.note, r.locale
 	 FROM recommendation_requests r
 	 LEFT JOIN recommendations rec
 	        ON rec.request_id = r.id AND r.status = 'COMPLETED'::recommendation_status
@@ -285,16 +286,18 @@ func scanRequestView(row rowScanner) (RequestView, error) {
 	var movieID *int
 	var title, posterPath, reasoning *string
 	var recommendationID *uuid.UUID
-	var locale string
+	var params RequestParams
 
 	err := row.Scan(
 		&view.ID, &view.UserID, &status, &view.Attempts, &view.LastError, &view.CreatedAt, &view.UpdatedAt,
-		&movieID, &title, &posterPath, &reasoning, &view.Feedback, &recommendationID, &locale,
+		&movieID, &title, &posterPath, &reasoning, &view.Feedback, &recommendationID,
+		&params.Mood, &params.Duration, &params.Note, &params.Locale,
 	)
 	if err != nil {
 		return RequestView{}, err
 	}
 	view.Status = Status(status)
+	view.Params = params
 
 	// tmdb_movie_id, title y reasoning son NOT NULL en la tabla: si el JOIN
 	// encontró la fila, los tres vienen informados.
@@ -305,7 +308,7 @@ func scanRequestView(row rowScanner) (RequestView, error) {
 			PosterPath:  posterPath,
 			Reasoning:   *reasoning,
 			ID:          *recommendationID,
-			Language:    locale,
+			Language:    params.Locale,
 		}
 	}
 	return view, nil
@@ -392,6 +395,24 @@ func (r *Repository) ClearFeedback(ctx context.Context, requestID, userID uuid.U
 		requestID, userID,
 	)
 	return err
+}
+
+// ListRecommendedByCriteria devuelve los ids de TMDB de las películas que ya se
+// le recomendaron al usuario con exactamente el mismo ánimo, duración y nota. El
+// idioma no cuenta: no es un criterio. Sirve para que repetir los mismos criterios
+// proponga otra película.
+func (r *Repository) ListRecommendedByCriteria(ctx context.Context, userID uuid.UUID, params RequestParams) ([]int, error) {
+	rows, err := r.pool.Query(ctx,
+		`SELECT DISTINCT rec.tmdb_movie_id
+		 FROM recommendations rec
+		 JOIN recommendation_requests r ON r.id = rec.request_id
+		 WHERE r.user_id = $1 AND r.mood = $2 AND r.duration = $3 AND r.note = $4`,
+		userID, params.Mood, params.Duration, params.Note,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int])
 }
 
 // ListFeedbackByUser devuelve la opinión vigente por película (por ID de TMDB).

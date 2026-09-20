@@ -55,6 +55,11 @@ var (
 	// se levanta cuando el usuario pide justo esa película.
 	ErrAlreadyInterested = errors.New("la película sugerida ya está guardada como de interés")
 
+	// ErrAlreadyRecommended indica que la película ya se le recomendó al usuario con
+	// los mismos criterios (ánimo, duración y nota). Es una exclusión suave, como la de
+	// "Me interesa": se levanta si la petición pide exactamente esa película.
+	ErrAlreadyRecommended = errors.New("la película sugerida ya se recomendó con los mismos criterios")
+
 	// ErrExcludedByNote indica que la petición del usuario pide expresamente no
 	// recibir esa película ("no quiero ver X").
 	ErrExcludedByNote = errors.New("la petición del usuario excluye la película sugerida")
@@ -78,6 +83,9 @@ type Exclusions struct {
 	// InterestedIDs son las de "Me interesa": se excluyen salvo que la sugerencia
 	// sea un pedido directo del usuario (Suggestion.DirectRequest).
 	InterestedIDs []int
+	// RecommendedIDs son las ya recomendadas con los mismos criterios: repetir una
+	// solicitud debe proponer otra película.
+	RecommendedIDs []int
 	// Note es la petición del usuario; solo se usa para detectar una exclusión
 	// explícita ("no quiero X"), nunca para elegir la película.
 	Note string
@@ -269,7 +277,7 @@ func applyRestrictions(tier []match, exclusions Exclusions, avoidedGenreIDs []in
 			return 5
 		case ErrExcludedByNote:
 			return 4
-		case ErrAlreadyInterested:
+		case ErrAlreadyInterested, ErrAlreadyRecommended:
 			return 3
 		case ErrAvoidedGenre:
 			return 2
@@ -309,6 +317,9 @@ func restriction(m match, exclusions Exclusions, avoidedGenreIDs []int, directRe
 	// exactamente esa película.
 	if !directRequest && slices.Contains(exclusions.InterestedIDs, m.ID) {
 		return ErrAlreadyInterested
+	}
+	if !directRequest && slices.Contains(exclusions.RecommendedIDs, m.ID) {
+		return ErrAlreadyRecommended
 	}
 	// Géneros a evitar. Sin géneros a evitar no hay restricción (y la falta de
 	// metadatos no bloquea). Con ellos, la película debe poder verificarse: si TMDB

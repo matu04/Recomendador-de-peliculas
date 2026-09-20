@@ -80,12 +80,18 @@ class RecommendedMovie {
 }
 
 /// De dónde sale la explicación que se muestra: la solicitud (para pedirla en
-/// otro idioma) y la recomendación tal como llegó.
+/// otro idioma) y la recomendación tal como llegó. [repeatParams] son los
+/// criterios de esa solicitud cuando la pantalla ofrece repetirlos.
 class ReasoningSource {
-  const ReasoningSource({required this.requestId, required this.movie});
+  const ReasoningSource({
+    required this.requestId,
+    required this.movie,
+    this.repeatParams,
+  });
 
   final String requestId;
   final RecommendedMovie movie;
+  final RecommendationParams? repeatParams;
 }
 
 class RecommendationRequest {
@@ -96,6 +102,7 @@ class RecommendationRequest {
     this.attempts = 0,
     this.recommendation,
     this.feedback,
+    this.params,
   });
 
   factory RecommendationRequest.fromJson(Map<String, dynamic> json) =>
@@ -110,6 +117,11 @@ class RecommendationRequest {
                 json['recommendation'] as Map<String, dynamic>,
               ),
         feedback: json['feedback'] as bool?,
+        params: json['params'] == null
+            ? null
+            : RecommendationParams.fromJson(
+                json['params'] as Map<String, dynamic>,
+              ),
       );
 
   final String requestId;
@@ -122,6 +134,10 @@ class RecommendationRequest {
   /// opinión.
   final bool? feedback;
 
+  /// Los criterios con que se pidió, tal como los guardó el servidor. Sirven para
+  /// repetirlos; null si el servidor no los informó (por ejemplo, al crearla).
+  final RecommendationParams? params;
+
   /// La misma solicitud con otra opinión (null la retira).
   RecommendationRequest withFeedback(bool? value) => RecommendationRequest(
     requestId: requestId,
@@ -130,6 +146,7 @@ class RecommendationRequest {
     createdAt: createdAt,
     recommendation: recommendation,
     feedback: value,
+    params: params,
   );
 }
 
@@ -142,6 +159,18 @@ class RecommendationParams {
     this.note = '',
     this.locale = 'es',
   });
+
+  /// Lee los criterios que devuelve el servidor: "" significa "sin preferencia".
+  factory RecommendationParams.fromJson(Map<String, dynamic> json) {
+    String? optional(Object? value) =>
+        value is String && value.isNotEmpty ? value : null;
+    return RecommendationParams(
+      mood: optional(json['mood']),
+      duration: optional(json['duration']),
+      note: (json['note'] as String?) ?? '',
+      locale: optional(json['locale']) ?? 'es',
+    );
+  }
 
   final String? mood;
   final String? duration;

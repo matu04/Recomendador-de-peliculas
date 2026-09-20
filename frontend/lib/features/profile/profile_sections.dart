@@ -769,7 +769,11 @@ class _HistoryTile extends StatelessWidget {
       posterPath: movie?.posterPath,
       reasoning: movie == null
           ? null
-          : ReasoningSource(requestId: item.requestId, movie: movie),
+          : ReasoningSource(
+              requestId: item.requestId,
+              movie: movie,
+              repeatParams: item.params,
+            ),
       details: Wrap(
         spacing: AppSpacing.sm,
         runSpacing: AppSpacing.xs,
