@@ -465,6 +465,7 @@ class FavoritesSection extends ConsumerWidget {
 /// Elementos por página de cada sección paginada.
 const watchedPageSize = 5;
 const interestsPageSize = 5;
+const historyPageSize = 8;
 
 /// Orden estable de una colección: la más reciente primero según la fecha en que
 /// se agregó y, si empatan, por ID de TMDB. No depende de cambios posteriores
@@ -676,13 +677,20 @@ class _InterestsSectionState extends ConsumerState<InterestsSection> {
   }
 }
 
-/// Historial de recomendaciones: la más reciente primero. Las completadas abren
-/// su ficha con la explicación.
-class HistorySection extends ConsumerWidget {
+/// Historial de recomendaciones: la más reciente primero, [historyPageSize] por
+/// página. Las completadas abren su ficha con la explicación.
+class HistorySection extends ConsumerStatefulWidget {
   const HistorySection({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<HistorySection> createState() => _HistorySectionState();
+}
+
+class _HistorySectionState extends ConsumerState<HistorySection> {
+  int _page = 1;
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final history = ref.watch(recommendationHistoryProvider);
     final locale = Localizations.localeOf(context).toString();
@@ -706,22 +714,37 @@ class HistorySection extends ConsumerWidget {
               message: l10n.profileHistoryError,
               onRetry: () => ref.invalidate(recommendationHistoryProvider),
             ),
-            data: (items) => items.isEmpty
-                ? _EmptyText(
-                    l10n.profileHistoryEmpty,
-                    key: const Key('history_empty'),
-                  )
-                : Column(
-                    children: [
-                      for (final (index, item) in items.indexed) ...[
-                        if (index > 0) const Divider(),
-                        _HistoryTile(
-                          item: item,
-                          dateLabel: date.format(item.createdAt.toLocal()),
-                        ),
-                      ],
-                    ],
+            data: (items) {
+              if (items.isEmpty) {
+                return _EmptyText(
+                  l10n.profileHistoryEmpty,
+                  key: const Key('history_empty'),
+                );
+              }
+              final pages = pageCount(items.length, historyPageSize);
+              final page = _page.clamp(1, pages);
+              return Column(
+                children: [
+                  for (final (index, item) in pageOf(
+                    items,
+                    page,
+                    historyPageSize,
+                  ).indexed) ...[
+                    if (index > 0) const Divider(),
+                    _HistoryTile(
+                      item: item,
+                      dateLabel: date.format(item.createdAt.toLocal()),
+                    ),
+                  ],
+                  PaginationBar(
+                    keyPrefix: 'history_pagination',
+                    current: page,
+                    totalPages: pages,
+                    onChanged: (p) => setState(() => _page = p),
                   ),
+                ],
+              );
+            },
           ),
         ],
       ),

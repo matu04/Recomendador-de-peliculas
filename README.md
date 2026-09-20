@@ -986,7 +986,8 @@ con TMDB ni con Groq, y no contiene claves.
   "Agregar favoritas" para buscar y sumar sin volver al onboarding, películas
   vistas con su puntuación editable, la colección **Me interesa** e historial de
   recomendaciones con su feedback (editable o retirable desde cada fila). Vistas
-  (5 por página) y Me interesa (5 por página) tienen **paginación numérica
+  (5 por página), Me interesa (5 por página) e historial (8 por página, sobre
+  las 50 más recientes que entrega la API) tienen **paginación numérica
   independiente** (`1 2 3 … 20`, con anterior/siguiente y la página activa
   resaltada); los contadores muestran el total. Se pagina en el cliente porque
   la API ya entrega la colección completa y su tamaño por usuario es pequeño; el

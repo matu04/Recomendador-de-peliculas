@@ -428,6 +428,38 @@ void main() {
     );
   });
 
+  group('paginación del historial', () {
+    testWidgets('8 por página, la más reciente primero', (tester) async {
+      // 10 solicitudes: req-10 es la más reciente.
+      final api = completedUser(
+        initialRequests: [
+          for (var n = 10; n >= 1; n--)
+            FakeApi.request(
+              'req-$n',
+              'COMPLETED',
+              recommendation: FakeApi.recommendedMovie,
+              createdAt: DateTime.utc(2026, 1, n),
+            ),
+        ],
+      );
+      await pumpApp(tester, api, loggedIn: true, size: const Size(1280, 6000));
+      await tester.tap(find.text('Mi perfil').first);
+      await tester.pumpAndSettle();
+
+      expect(historyPageSize, 8);
+      for (final n in [10, 9, 8, 7, 6, 5, 4, 3]) {
+        expect(find.byKey(Key('history_req-$n')), findsOneWidget);
+      }
+      expect(find.byKey(const Key('history_req-2')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('history_pagination_page_2')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('history_req-2')), findsOneWidget);
+      expect(find.byKey(const Key('history_req-1')), findsOneWidget);
+      expect(find.byKey(const Key('history_req-10')), findsNothing);
+    });
+  });
+
   group('"Me interesa" desde la ficha', () {
     testWidgets('se marca, se refleja en el perfil y se desmarca', (
       tester,
