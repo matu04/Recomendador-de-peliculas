@@ -27,8 +27,14 @@ class RecommendationsRepository {
     }
   }
 
-  Future<RecommendationRequest> get(String requestId) async {
-    return _parse(await _api.get('/recommendations/$requestId'));
+  /// Consulta una solicitud. Con [language] la explicación llega en ese idioma
+  /// (traducida por el servidor si hace falta); sin él, en el que se generó.
+  Future<RecommendationRequest> get(
+    String requestId, {
+    String? language,
+  }) async {
+    final query = language == null ? '' : '?language=$language';
+    return _parse(await _api.get('/recommendations/$requestId$query'));
   }
 
   /// Historial del usuario, de la solicitud más reciente a la más antigua.
@@ -77,3 +83,31 @@ final recommendationHistoryProvider =
     FutureProvider.autoDispose<List<RecommendationRequest>>(
       (ref) => ref.watch(recommendationsRepositoryProvider).history(),
     );
+
+/// Cada cuánto se vuelve a preguntar si una traducción ya está lista.
+const reasoningPollInterval = Duration(seconds: 2);
+
+/// La explicación de una solicitud en un idioma, es decir (idSolicitud, idioma).
+/// Si el servidor todavía la está traduciendo, consulta cada
+/// [reasoningPollInterval] hasta que esté lista (o falle). El servidor guarda cada
+/// traducción: cambiar de idioma otra vez no la vuelve a generar. Se cancela sola
+/// cuando ninguna pantalla la muestra.
+final recommendationReasoningProvider = FutureProvider.autoDispose
+    .family<RecommendedMovie, (String, String)>((ref, key) async {
+      final (requestId, language) = key;
+      final repository = ref.watch(recommendationsRepositoryProvider);
+      var disposed = false;
+      ref.onDispose(() => disposed = true);
+      while (true) {
+        final movie = (await repository.get(
+          requestId,
+          language: language,
+        )).recommendation;
+        if (movie == null) throw const ApiException.invalidResponse();
+        if (movie.reasoningStatus != ReasoningStatus.pending || disposed) {
+          return movie;
+        }
+        await Future<void>.delayed(reasoningPollInterval);
+        if (disposed) return movie;
+      }
+    });

@@ -15,6 +15,10 @@ import '../profile/user_avatar.dart';
 import '../recommendations/recommendation_section.dart';
 import 'featured_section.dart';
 
+/// Máximo de populares precargadas que muestra Inicio (una sola tanda, sin
+/// paginación ni carga automática).
+const homePopularLimit = 18;
+
 class HomePage extends ConsumerWidget {
   const HomePage({super.key});
 
@@ -38,6 +42,7 @@ class HomePage extends ConsumerWidget {
           ],
           const SizedBox(height: AppSpacing.xxl),
           MovieSearchPicker(
+            popularLimit: homePopularLimit,
             onOpen: (m) => showMovieDetailDialog(
               context,
               movieId: m.id,

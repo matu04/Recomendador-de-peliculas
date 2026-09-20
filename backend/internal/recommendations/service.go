@@ -61,10 +61,22 @@ type Service struct {
 	queue        serviceQueue
 	favorites    favoritesCounter
 	minFavorites int
+
+	// Traducción de explicaciones (opcional, ver WithTranslations).
+	translations     translationStore
+	translationQueue translationEnqueuer
 }
 
 func NewService(repo serviceRepository, queue serviceQueue, favorites favoritesCounter, minFavorites int) *Service {
 	return &Service{repo: repo, queue: queue, favorites: favorites, minFavorites: minFavorites}
+}
+
+// WithTranslations habilita la traducción de explicaciones ya generadas (ver
+// Localize). Sin ella, Localize devuelve las explicaciones en su idioma original.
+func (s *Service) WithTranslations(store translationStore, queue translationEnqueuer) *Service {
+	s.translations = store
+	s.translationQueue = queue
+	return s
 }
 
 // CreateRequest valida los parámetros, exige el mínimo de favoritas, inserta la
@@ -174,4 +186,64 @@ func (s *Service) requireCompleted(ctx context.Context, userID, requestID uuid.U
 		return ErrNotCompleted
 	}
 	return nil
+}
+
+// Localize ajusta las explicaciones de las recomendaciones de views al idioma
+// pedido (vacío = dejarlas como se generaron). Para cada una:
+//
+//   - si ya está en ese idioma, no se hace nada;
+//   - si existe su traducción, se usa (no se vuelve a llamar a Groq);
+//   - si no, se registra el pedido y se encola en Redis para el worker. Mientras
+//     tanto la recomendación queda con TranslationStatus PENDING y Reasoning vacío,
+//     para no mostrar texto en el idioma equivocado.
+//
+// Nunca falla la consulta por un problema de traducción: ante un error de
+// infraestructura se registra y la recomendación queda PENDING (el cliente reintenta
+// al consultar de nuevo).
+func (s *Service) Localize(ctx context.Context, views []RequestView, language string) {
+	if language == "" || s.translations == nil {
+		return
+	}
+
+	var pending []*Recommendation
+	var ids []uuid.UUID
+	for i := range views {
+		rec := views[i].Recommendation
+		if rec == nil || rec.Language == language {
+			continue
+		}
+		pending = append(pending, rec)
+		ids = append(ids, rec.ID)
+	}
+	if len(pending) == 0 {
+		return
+	}
+
+	translations, toEnqueue, err := s.translations.EnsureTranslations(ctx, ids, language)
+	if err != nil {
+		log.Printf("error preparando traducciones al idioma %s: %v", language, err)
+		translations = nil
+	}
+	for _, id := range toEnqueue {
+		if err := s.translationQueue.Enqueue(ctx, id, language); err != nil {
+			// La fila queda PENDING: pasado translationStalePending se vuelve a encolar.
+			log.Printf("error encolando la traducción de %s (%s): %v", id, language, err)
+		}
+	}
+
+	for _, rec := range pending {
+		t, found := translations[rec.ID]
+		rec.Language = language
+		switch {
+		case found && t.Status == TranslationCompleted:
+			rec.Reasoning = t.Reasoning
+			rec.TranslationStatus = ""
+		case found && t.Status == TranslationFailed:
+			rec.Reasoning = ""
+			rec.TranslationStatus = TranslationFailed
+		default:
+			rec.Reasoning = ""
+			rec.TranslationStatus = TranslationPending
+		}
+	}
 }

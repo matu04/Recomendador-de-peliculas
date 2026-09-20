@@ -33,7 +33,7 @@ func TestProvider_Popular_Success(t *testing.T) {
 		}`))
 	})
 
-	result, err := provider.Popular(context.Background(), 1)
+	result, err := provider.Popular(context.Background(), 1, "es-ES")
 	if err != nil {
 		t.Fatalf("error inesperado: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestProvider_Search_SendsQueryAndPage(t *testing.T) {
 		w.Write([]byte(`{"page":2,"total_pages":3,"total_results":50,"results":[]}`))
 	})
 
-	result, err := provider.Search(context.Background(), "Jack Reacher", 2)
+	result, err := provider.Search(context.Background(), "Jack Reacher", 2, "es-ES")
 	if err != nil {
 		t.Fatalf("error inesperado: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestProvider_NonTwoxx_ReturnsErrUpstream(t *testing.T) {
 		w.Write([]byte(`{"success":false,"status_code":7,"status_message":"Invalid API key"}`))
 	})
 
-	_, err := provider.Popular(context.Background(), 1)
+	_, err := provider.Popular(context.Background(), 1, "es-ES")
 	if err == nil {
 		t.Fatal("se esperaba un error")
 	}
@@ -103,7 +103,7 @@ func TestProvider_RateLimited_ReturnsErrUpstream(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 	})
 
-	_, err := provider.Popular(context.Background(), 1)
+	_, err := provider.Popular(context.Background(), 1, "es-ES")
 	if !isErrUpstream(err) {
 		t.Fatalf("se esperaba ErrUpstream, fue: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestProvider_MalformedJSON_ReturnsErrUpstream(t *testing.T) {
 		w.Write([]byte(`no es json`))
 	})
 
-	_, err := provider.Popular(context.Background(), 1)
+	_, err := provider.Popular(context.Background(), 1, "es-ES")
 	if !isErrUpstream(err) {
 		t.Fatalf("se esperaba ErrUpstream, fue: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestProvider_NetworkError_ReturnsErrUpstream(t *testing.T) {
 
 	provider := newTMDBProvider("test-token", server.URL, &http.Client{Timeout: 2 * time.Second})
 
-	_, err := provider.Popular(context.Background(), 1)
+	_, err := provider.Popular(context.Background(), 1, "es-ES")
 	if !isErrUpstream(err) {
 		t.Fatalf("se esperaba ErrUpstream, fue: %v", err)
 	}
@@ -278,5 +278,84 @@ func TestProvider_SearchCandidates_ParsesGenreIDs(t *testing.T) {
 	}
 	if len(candidates[1].GenreIDs) != 0 {
 		t.Errorf("sin genre_ids queda vacío: %v", candidates[1].GenreIDs)
+	}
+}
+
+func TestProvider_PopularAndSearch_SendLanguageAndFallBackToOriginalTitle(t *testing.T) {
+	var gotLanguages []string
+	provider := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		gotLanguages = append(gotLanguages, r.URL.Query().Get("language"))
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"page":1,"total_pages":1,"total_results":2,"results":[
+			{"id": 1, "title": "El Padrino", "original_title": "The Godfather"},
+			{"id": 2, "title": "", "original_title": "Sin traducción"}
+		]}`))
+	})
+
+	popular, err := provider.Popular(context.Background(), 1, "es-ES")
+	if err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	if _, err := provider.Search(context.Background(), "x", 1, "en-US"); err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	if len(gotLanguages) != 2 || gotLanguages[0] != "es-ES" || gotLanguages[1] != "en-US" {
+		t.Fatalf("idiomas enviados a TMDB inesperados: %v", gotLanguages)
+	}
+	if popular.Results[0].Title != "El Padrino" {
+		t.Fatalf("título traducido esperado, fue %q", popular.Results[0].Title)
+	}
+	if popular.Results[1].Title != "Sin traducción" {
+		t.Fatalf("sin traducción se esperaba el título original, fue %q", popular.Results[1].Title)
+	}
+}
+
+func TestPickPoster_PrefersEnglishThenNoLanguage(t *testing.T) {
+	es, en, none := "es", "en", (*string)(nil)
+	posters := []tmdbImage{
+		{FilePath: "/es.jpg", Language: &es, VoteAverage: 9},
+		{FilePath: "/en-low.jpg", Language: &en, VoteAverage: 3},
+		{FilePath: "/none.jpg", Language: none, VoteAverage: 8},
+		{FilePath: "/en-best.jpg", Language: &en, VoteAverage: 5},
+	}
+	if got := pickPoster(posters); got != "/en-best.jpg" {
+		t.Fatalf("debe elegir el mejor póster en inglés, fue %q", got)
+	}
+	if got := pickPoster([]tmdbImage{{FilePath: "/none.jpg"}, {FilePath: "/es.jpg", Language: &es}}); got != "/none.jpg" {
+		t.Fatalf("sin inglés debe elegir uno sin idioma, fue %q", got)
+	}
+	if got := pickPoster([]tmdbImage{{FilePath: "/es.jpg", Language: &es}}); got != "" {
+		t.Fatalf("un póster en otro idioma no es candidato, fue %q", got)
+	}
+}
+
+func TestProvider_Poster_UsesEnglishImagesAndFallsBackToDetail(t *testing.T) {
+	var paths []string
+	var imageLanguages string
+	provider := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/movie/1/images", "/movie/2/images":
+			imageLanguages = r.URL.Query().Get("include_image_language")
+			if r.URL.Path == "/movie/1/images" {
+				w.Write([]byte(`{"posters": [{"file_path": "/en.jpg", "iso_639_1": "en", "vote_average": 5, "vote_count": 2}]}`))
+				return
+			}
+			w.Write([]byte(`{"posters": []}`))
+		case "/movie/2":
+			if r.URL.Query().Get("language") != "en-US" {
+				t.Errorf("el respaldo debe pedirse en inglés")
+			}
+			w.Write([]byte(`{"id": 2, "poster_path": "/default.jpg"}`))
+		}
+	})
+
+	first, err := provider.Poster(context.Background(), 1)
+	if err != nil || first != "/en.jpg" || imageLanguages != "en,null" {
+		t.Fatalf("póster inesperado: %q, %v (idiomas=%q)", first, err, imageLanguages)
+	}
+	second, err := provider.Poster(context.Background(), 2)
+	if err != nil || second != "/default.jpg" {
+		t.Fatalf("sin inglés ni sin idioma debe usar el póster principal: %q, %v", second, err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -85,8 +86,20 @@ func main() {
 		MaxAttempts: attempts,
 	})
 
+	// Las traducciones de explicaciones corren en su propia goroutine, pero comparten
+	// el rate limiter: en conjunto nunca superan el límite configurado para Groq.
+	translations := recommendations.NewTranslationProcessor(
+		recommendationRepo, recommendations.NewTranslationQueue(rdb), groq, limiter, attempts)
+	var translationsDone sync.WaitGroup
+	translationsDone.Add(1)
+	go func() {
+		defer translationsDone.Done()
+		translations.Run(ctx)
+	}()
+
 	log.Printf("worker escuchando recommendations:pending (modelo=%s, groq=%d/min, intentos=%d)",
 		model, ratePerMinute, attempts)
 	processor.Run(ctx)
+	translationsDone.Wait()
 	log.Println("worker detenido")
 }

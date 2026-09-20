@@ -17,8 +17,12 @@ type fakeProvider struct {
 	detailLanguage string
 	detailResult   MovieDetail
 	detailErr      error
+	posterCalls    int
+	posterResult   string
+	posterErr      error
 
 	popularCalledWith int
+	listLanguage      string
 	searchCalledWith  struct {
 		query string
 		page  int
@@ -39,12 +43,19 @@ func (f *fakeProvider) Detail(ctx context.Context, id int, tmdbLanguage string) 
 	return f.detailResult, f.detailErr
 }
 
-func (f *fakeProvider) Popular(ctx context.Context, page int) (PagedResult, error) {
+func (f *fakeProvider) Poster(ctx context.Context, id int) (string, error) {
+	f.posterCalls++
+	return f.posterResult, f.posterErr
+}
+
+func (f *fakeProvider) Popular(ctx context.Context, page int, tmdbLanguage string) (PagedResult, error) {
 	f.popularCalledWith = page
+	f.listLanguage = tmdbLanguage
 	return f.result, f.err
 }
 
-func (f *fakeProvider) Search(ctx context.Context, query string, page int) (PagedResult, error) {
+func (f *fakeProvider) Search(ctx context.Context, query string, page int, tmdbLanguage string) (PagedResult, error) {
+	f.listLanguage = tmdbLanguage
 	f.searchCalledWith.query = query
 	f.searchCalledWith.page = page
 	return f.result, f.err
@@ -54,7 +65,7 @@ func TestService_Popular_DefaultAndValidPage(t *testing.T) {
 	provider := &fakeProvider{result: PagedResult{Page: 3}}
 	svc := NewService(provider)
 
-	result, err := svc.Popular(context.Background(), 3)
+	result, err := svc.Popular(context.Background(), 3, "")
 	if err != nil {
 		t.Fatalf("error inesperado: %v", err)
 	}
@@ -72,7 +83,7 @@ func TestService_Popular_InvalidPage(t *testing.T) {
 		provider := &fakeProvider{}
 		svc := NewService(provider)
 
-		_, err := svc.Popular(context.Background(), page)
+		_, err := svc.Popular(context.Background(), page, "")
 		if !errors.Is(err, ErrInvalidPage) {
 			t.Fatalf("page=%d: se esperaba ErrInvalidPage, fue %v", page, err)
 		}
@@ -84,7 +95,7 @@ func TestService_Popular_BoundaryPagesAreValid(t *testing.T) {
 		provider := &fakeProvider{}
 		svc := NewService(provider)
 
-		if _, err := svc.Popular(context.Background(), page); err != nil {
+		if _, err := svc.Popular(context.Background(), page, ""); err != nil {
 			t.Fatalf("page=%d no debería ser inválida: %v", page, err)
 		}
 	}
@@ -94,7 +105,7 @@ func TestService_Search_EmptyQuery(t *testing.T) {
 	provider := &fakeProvider{}
 	svc := NewService(provider)
 
-	_, err := svc.Search(context.Background(), "", 1)
+	_, err := svc.Search(context.Background(), "", 1, "")
 	if !errors.Is(err, ErrEmptyQuery) {
 		t.Fatalf("se esperaba ErrEmptyQuery, fue %v", err)
 	}
@@ -104,7 +115,7 @@ func TestService_Search_InvalidPage(t *testing.T) {
 	provider := &fakeProvider{}
 	svc := NewService(provider)
 
-	_, err := svc.Search(context.Background(), "matrix", 501)
+	_, err := svc.Search(context.Background(), "matrix", 501, "")
 	if !errors.Is(err, ErrInvalidPage) {
 		t.Fatalf("se esperaba ErrInvalidPage, fue %v", err)
 	}
@@ -114,7 +125,7 @@ func TestService_Search_PassesQueryAndPageToProvider(t *testing.T) {
 	provider := &fakeProvider{result: PagedResult{Page: 2}}
 	svc := NewService(provider)
 
-	_, err := svc.Search(context.Background(), "matrix", 2)
+	_, err := svc.Search(context.Background(), "matrix", 2, "")
 	if err != nil {
 		t.Fatalf("error inesperado: %v", err)
 	}
@@ -127,7 +138,7 @@ func TestService_PropagatesProviderError(t *testing.T) {
 	provider := &fakeProvider{err: ErrUpstream}
 	svc := NewService(provider)
 
-	_, err := svc.Popular(context.Background(), 1)
+	_, err := svc.Popular(context.Background(), 1, "")
 	if !errors.Is(err, ErrUpstream) {
 		t.Fatalf("se esperaba que el error del provider se propague, fue %v", err)
 	}
@@ -250,5 +261,68 @@ func TestService_Detail_InvalidInput_DoesNotCallTheProvider(t *testing.T) {
 	}
 	if provider.detailCalls != 0 {
 		t.Fatalf("no debe llamar a TMDB con entradas inválidas (%d llamadas)", provider.detailCalls)
+	}
+}
+
+func TestService_PopularAndSearch_UseTMDBLanguage(t *testing.T) {
+	provider := &fakeProvider{}
+	svc := NewService(provider)
+
+	for language, want := range map[string]string{"": "es-ES", "es": "es-ES", "en": "en-US"} {
+		if _, err := svc.Popular(context.Background(), 1, language); err != nil {
+			t.Fatalf("popular %q: %v", language, err)
+		}
+		if provider.listLanguage != want {
+			t.Fatalf("popular %q: idioma de TMDB esperado %s, fue %s", language, want, provider.listLanguage)
+		}
+		if _, err := svc.Search(context.Background(), "matrix", 1, language); err != nil {
+			t.Fatalf("search %q: %v", language, err)
+		}
+		if provider.listLanguage != want {
+			t.Fatalf("search %q: idioma de TMDB esperado %s, fue %s", language, want, provider.listLanguage)
+		}
+	}
+}
+
+func TestService_PopularAndSearch_InvalidLanguage(t *testing.T) {
+	svc := NewService(&fakeProvider{})
+	if _, err := svc.Popular(context.Background(), 1, "fr"); !errors.Is(err, ErrInvalidLanguage) {
+		t.Fatalf("popular: se esperaba ErrInvalidLanguage, fue %v", err)
+	}
+	if _, err := svc.Search(context.Background(), "matrix", 1, "fr"); !errors.Is(err, ErrInvalidLanguage) {
+		t.Fatalf("search: se esperaba ErrInvalidLanguage, fue %v", err)
+	}
+}
+
+func TestService_Poster_CachesByMovieAndDoesNotCacheErrors(t *testing.T) {
+	provider := &fakeProvider{posterResult: "/en.jpg"}
+	svc := NewService(provider)
+
+	for i := 0; i < 3; i++ {
+		if path, err := svc.Poster(context.Background(), 603); err != nil || path != "/en.jpg" {
+			t.Fatalf("resultado inesperado: %q, %v", path, err)
+		}
+	}
+	if provider.posterCalls != 1 {
+		t.Fatalf("el póster debe consultarse una sola vez por película, fueron %d", provider.posterCalls)
+	}
+
+	failing := &fakeProvider{posterErr: ErrUpstream}
+	svc = NewService(failing)
+	svc.Poster(context.Background(), 1)
+	svc.Poster(context.Background(), 1)
+	if failing.posterCalls != 2 {
+		t.Fatalf("un error no debe cachearse, llamadas: %d", failing.posterCalls)
+	}
+}
+
+func TestService_Poster_InvalidID_DoesNotCallTheProvider(t *testing.T) {
+	provider := &fakeProvider{}
+
+	if _, err := NewService(provider).Poster(context.Background(), 0); !errors.Is(err, ErrInvalidMovieID) {
+		t.Fatalf("se esperaba ErrInvalidMovieID, fue %v", err)
+	}
+	if provider.posterCalls != 0 {
+		t.Fatalf("no debe llamar a TMDB con un id inválido")
 	}
 }

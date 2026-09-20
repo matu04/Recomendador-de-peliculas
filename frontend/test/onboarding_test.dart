@@ -178,6 +178,184 @@ void main() {
     },
   );
 
+  // Escritorio: antes ~160 px, ahora ~219. Móvil ya usa 2 columnas (el mínimo de
+  // la grilla), así que el piso es el ancho de media pantalla.
+  for (final (name, size, minWidth) in [
+    ('escritorio', const Size(1280, 2400), 200.0),
+    ('móvil', const Size(390, 2400), 170.0),
+  ]) {
+    testWidgets('los pósters seleccionables son grandes en $name', (
+      tester,
+    ) async {
+      await pumpApp(tester, FakeApi(hasPreferences: true), size: size);
+      await login(tester);
+
+      final tile = tester.getSize(find.byKey(const Key('movie_tile_603')));
+      expect(tile.width, greaterThanOrEqualTo(minWidth));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  group('paso de favoritas: diseño', () {
+    /// 20 populares falsas (ids 9001..9020) para superar el tope de 12.
+    FakeApi twentyPopular() => FakeApi(hasPreferences: true)
+      ..popularCatalog = [
+        for (var i = 1; i <= 20; i++) (9000 + i, 'Popular $i', '2020-01-01'),
+      ];
+
+    final tiles = find.byWidgetPredicate(
+      (w) => w.key.toString().startsWith("[<'movie_tile_"),
+    );
+
+    testWidgets('escritorio: 12 populares en tres filas de cuatro', (
+      tester,
+    ) async {
+      await pumpApp(tester, twentyPopular(), size: const Size(1280, 2400));
+      await login(tester);
+
+      expect(tiles, findsNWidgets(12));
+      expect(find.byKey(const Key('movie_tile_9012')), findsOneWidget);
+      expect(find.byKey(const Key('movie_tile_9013')), findsNothing);
+
+      final tops = <double>[];
+      final lefts = <double>[];
+      for (var id = 9001; id <= 9012; id++) {
+        final rect = tester.getRect(find.byKey(Key('movie_tile_$id')));
+        tops.add(rect.top);
+        lefts.add(rect.left);
+      }
+      // Tres filas de cuatro: 3 alturas distintas, 4 posiciones horizontales.
+      expect(tops.toSet().length, 3);
+      expect(lefts.toSet().length, 4);
+      expect(tops.where((t) => t == tops.first).length, 4);
+      // Los cuatro pósters de una fila miden lo mismo y no se salen del ancho.
+      final first = tester.getRect(find.byKey(const Key('movie_tile_9001')));
+      final last = tester.getRect(find.byKey(const Key('movie_tile_9004')));
+      expect(last.right, lessThanOrEqualTo(1280));
+      expect(first.width, greaterThanOrEqualTo(200));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('sin más populares que cargar al desplazarse', (tester) async {
+      final api = twentyPopular();
+      await pumpApp(tester, api, size: const Size(1280, 900));
+      await login(tester);
+
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -3000));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('movie_tile_9013')), findsNothing);
+      expect(api.count('GET /api/v1/movies/popular'), 1);
+    });
+
+    testWidgets('la búsqueda no tiene el tope de 12 y permite elegir', (
+      tester,
+    ) async {
+      final api = twentyPopular();
+      await pumpApp(tester, api, size: const Size(1280, 6000));
+      await login(tester);
+
+      await tester.enterText(
+        find.byKey(const Key('movie_search_field')),
+        'popular',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(tiles, findsNWidgets(20));
+
+      // Una que no estaba entre las 12 populares se puede elegir y quitar.
+      await tester.tap(find.byKey(const Key('movie_tile_9018')));
+      await tester.pumpAndSettle();
+      expect(api.likes.map((l) => l['tmdb_movie_id']), contains(9018));
+      expect(find.byKey(const Key('favorite_chip_9018')), findsOneWidget);
+      expect(find.text('1 de 5 favoritas'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('movie_tile_9018')));
+      await tester.pumpAndSettle();
+      expect(api.likes, isEmpty);
+      expect(find.byKey(const Key('favorite_chip_9018')), findsNothing);
+    });
+
+    testWidgets('Inicio conserva su grilla: 18 populares, no las 12 del paso', (
+      tester,
+    ) async {
+      final api =
+          FakeApi(
+              hasPreferences: true,
+              favoriteIds: const [603, 27205, 155, 335984, 329865],
+            )
+            ..popularCatalog = [
+              for (var i = 1; i <= 25; i++)
+                (9000 + i, 'Popular $i', '2020-01-01'),
+            ];
+      await pumpApp(tester, api, loggedIn: true, size: const Size(1280, 6000));
+      expect(tiles, findsNWidgets(18));
+    });
+
+    for (final (name, size, minWidth) in [
+      ('escritorio', const Size(1280, 2400), 70.0),
+      ('móvil', const Size(390, 2400), 56.0),
+    ]) {
+      testWidgets('los cinco espacios superiores son grandes en $name', (
+        tester,
+      ) async {
+        await pumpApp(tester, FakeApi(hasPreferences: true), size: size);
+        await login(tester);
+
+        // Antes medían 38 px de ancho.
+        final slots = [
+          for (var n = 1; n <= 5; n++)
+            tester.getRect(find.byKey(Key('favorite_slot_$n'))),
+        ];
+        for (final slot in slots) {
+          expect(slot.width, greaterThanOrEqualTo(minWidth));
+          expect(slot.height, closeTo(slot.width * 1.5, 0.5));
+          expect(slot.right, lessThanOrEqualTo(size.width));
+        }
+        // Los cinco en una sola fila, sin superponerse.
+        expect(slots.map((r) => r.top).toSet().length, 1);
+        for (var i = 1; i < slots.length; i++) {
+          expect(slots[i].left, greaterThanOrEqualTo(slots[i - 1].right));
+        }
+
+        // El contador y el botón siguen en la barra, sin desbordes.
+        expect(find.byKey(const Key('favorites_progress')), findsOneWidget);
+        expect(find.byKey(const Key('finish_button')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('elegidas ocupan los espacios; más de cinco no tienen tope', (
+      tester,
+    ) async {
+      final api = FakeApi(hasPreferences: true);
+      await pumpApp(tester, api, size: const Size(390, 2400));
+      await login(tester);
+      expect(_finishEnabled(tester), isFalse);
+
+      await _pickFavorites(tester, [603, 27205, 157336, 155]);
+      expect(_finishEnabled(tester), isFalse);
+      // La elegida ocupa su espacio con el mismo tamaño que uno vacío.
+      final chip = tester.getSize(find.byKey(const Key('favorite_chip_603')));
+      final empty = tester.getSize(find.byKey(const Key('favorite_slot_5')));
+      expect(chip.width, empty.width);
+
+      await _pickFavorites(tester, [335984]);
+      expect(_finishEnabled(tester), isTrue);
+      await _pickFavorites(tester, [329865, 264660]);
+      expect(find.text('7 favoritas'), findsOneWidget);
+      expect(_finishEnabled(tester), isTrue);
+
+      // Quitar hasta bajar de cinco vuelve a bloquear "Continuar".
+      await tester.tap(find.byKey(const Key('movie_tile_264660')));
+      await tester.tap(find.byKey(const Key('movie_tile_329865')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('movie_tile_155')));
+      await tester.pumpAndSettle();
+      expect(_finishEnabled(tester), isFalse);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   testWidgets(
     'las populares se muestran sin buscar y la búsqueda filtra el catálogo',
     (tester) async {

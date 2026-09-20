@@ -12,6 +12,18 @@ import '../me/me_controller.dart';
 import '../movies/movie_search_picker.dart';
 import 'onboarding_step_header.dart';
 
+/// Máximo de populares precargadas en este paso: tres filas de cuatro. La
+/// búsqueda no tiene tope.
+const onboardingPopularLimit = 12;
+
+/// Ancho mínimo de cada póster: con el paso a 960 de ancho entran cuatro por fila.
+const _minPosterWidth = 200.0;
+
+/// Ancho de los espacios de la barra: en escritorio, fijo; en móvil se reparte el
+/// ancho disponible entre los cinco, sin bajar de un mínimo.
+const _slotWidthWide = 76.0;
+const _slotWidthMin = 56.0;
+
 /// Paso 2: buscar películas en el catálogo y marcar favoritas. Cada cambio se
 /// guarda al instante; el contador sale del estado que calcula el backend.
 ///
@@ -52,7 +64,10 @@ class FavoritesStep extends ConsumerWidget {
               const SizedBox(height: AppSpacing.lg),
               Text(l10n.favoritesTitle, style: text.titleLarge),
               const SizedBox(height: AppSpacing.lg),
-              const MovieSearchPicker(),
+              const MovieSearchPicker(
+                popularLimit: onboardingPopularLimit,
+                minPosterWidth: _minPosterWidth,
+              ),
               const SizedBox(height: AppSpacing.xl),
               // Wrap: con texto grande o poco ancho, "Explorar" pasa a la línea de abajo
               // en vez de desbordar.
@@ -137,9 +152,10 @@ class _StickyProgressBar extends ConsumerWidget {
       child: Text(l10n.continueButton),
     );
 
-    final slots = _MiniSlots(
+    Widget slots(double width) => _MiniSlots(
       favorites: favorites,
       slots: me?.minFavorites ?? 5,
+      slotWidth: width,
       onRemove: (f) async {
         final messenger = ScaffoldMessenger.of(context);
         try {
@@ -164,7 +180,7 @@ class _StickyProgressBar extends ConsumerWidget {
         ),
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
+            constraints: const BoxConstraints(maxWidth: 960),
             child: Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.lg,
@@ -177,12 +193,18 @@ class _StickyProgressBar extends ConsumerWidget {
                       children: [
                         SizedBox(width: 250, child: progress),
                         const SizedBox(width: AppSpacing.lg),
-                        Expanded(child: slots),
+                        Expanded(child: slots(_slotWidthWide)),
                         const SizedBox(width: AppSpacing.lg),
                         button,
                       ],
                     );
                   }
+                  // Móvil: los cinco espacios se reparten el ancho de la fila.
+                  final count = me?.minFavorites ?? 5;
+                  final width =
+                      ((constraints.maxWidth - (count - 1) * AppSpacing.sm) /
+                              count)
+                          .clamp(_slotWidthMin, _slotWidthWide);
                   return Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -194,7 +216,7 @@ class _StickyProgressBar extends ConsumerWidget {
                         ],
                       ),
                       const SizedBox(height: AppSpacing.sm),
-                      slots,
+                      slots(width),
                     ],
                   );
                 },
@@ -207,41 +229,48 @@ class _StickyProgressBar extends ConsumerWidget {
   }
 }
 
-/// Miniaturas de las elegidas más ranuras vacías hasta el mínimo, en una sola
+/// Espacios de las elegidas más ranuras vacías hasta el mínimo, en una sola
 /// fila que se desplaza si hay más de las que caben (no crece hacia abajo).
+const _badgeInset = 10.0;
+
 class _MiniSlots extends StatelessWidget {
   const _MiniSlots({
     required this.favorites,
     required this.slots,
+    required this.slotWidth,
     required this.onRemove,
   });
 
   final List<Favorite> favorites;
   final int slots;
+  final double slotWidth;
   final ValueChanged<Favorite> onRemove;
-
-  static const _width = 38.0;
-  static const _height = _width * 3 / 2;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final empty = (slots - favorites.length).clamp(0, slots);
+    final height = slotWidth * 3 / 2;
     return SizedBox(
-      height: _height + 6,
+      // Margen arriba para la insignia de quitar, que sobresale del póster.
+      height: height + _badgeInset,
       child: ListView(
         scrollDirection: Axis.horizontal,
         children: [
           for (final f in favorites)
             Padding(
-              padding: const EdgeInsets.only(right: AppSpacing.sm, top: 6),
+              padding: const EdgeInsets.only(
+                right: AppSpacing.sm,
+                top: _badgeInset,
+              ),
               child: SizedBox(
                 key: Key('favorite_chip_${f.tmdbMovieId}'),
-                width: _width,
+                width: slotWidth,
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: [
                     PosterImage(
+                      movieId: f.tmdbMovieId,
                       posterPath: f.posterPath,
                       size: PosterSize.w185,
                       radius: AppRadius.sm,
@@ -252,11 +281,11 @@ class _MiniSlots extends StatelessWidget {
                     ),
                     Positioned(
                       top: -10,
-                      right: -10,
+                      right: -8,
                       child: RoundBadge(
                         icon: Icons.close_rounded,
                         tooltip: l10n.removeFavoriteTooltip,
-                        size: 20,
+                        size: 24,
                         onTap: () => onRemove(f),
                       ),
                     ),
@@ -266,10 +295,14 @@ class _MiniSlots extends StatelessWidget {
             ),
           for (var i = 0; i < empty; i++)
             Padding(
-              padding: const EdgeInsets.only(right: AppSpacing.sm, top: 6),
+              padding: const EdgeInsets.only(
+                right: AppSpacing.sm,
+                top: _badgeInset,
+              ),
               child: SizedBox(
-                width: _width,
-                height: _height,
+                key: Key('favorite_slot_${favorites.length + i + 1}'),
+                width: slotWidth,
+                height: height,
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: AppColors.background,

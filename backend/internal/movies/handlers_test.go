@@ -19,6 +19,9 @@ type fakeService struct {
 	detail         MovieDetail
 	detailID       int
 	detailLanguage string
+	listLanguage   string
+	poster         string
+	posterID       int
 }
 
 func (f *fakeService) Detail(ctx context.Context, id int, language string) (MovieDetail, error) {
@@ -26,16 +29,23 @@ func (f *fakeService) Detail(ctx context.Context, id int, language string) (Movi
 	return f.detail, f.err
 }
 
+func (f *fakeService) Poster(ctx context.Context, id int) (string, error) {
+	f.posterID = id
+	return f.poster, f.err
+}
+
 func (f *fakeService) Genres(ctx context.Context, language string) ([]Genre, error) {
 	f.genresLanguage = language
 	return f.genres, f.err
 }
 
-func (f *fakeService) Popular(ctx context.Context, page int) (PagedResult, error) {
+func (f *fakeService) Popular(ctx context.Context, page int, language string) (PagedResult, error) {
+	f.listLanguage = language
 	return f.result, f.err
 }
 
-func (f *fakeService) Search(ctx context.Context, query string, page int) (PagedResult, error) {
+func (f *fakeService) Search(ctx context.Context, query string, page int, language string) (PagedResult, error) {
+	f.listLanguage = language
 	return f.result, f.err
 }
 
@@ -291,5 +301,56 @@ func TestDetailHandler_ErrorMapping(t *testing.T) {
 		if rec := detailRequest(&fakeService{err: tc.err}, tc.id); rec.Code != tc.status {
 			t.Errorf("%s: esperado %d, fue %d", name, tc.status, rec.Code)
 		}
+	}
+}
+
+func TestPopularAndSearchHandlers_PassLanguage(t *testing.T) {
+	svc := &fakeService{result: PagedResult{}}
+
+	PopularHandler(svc)(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/movies/popular?language=en", nil))
+	if svc.listLanguage != "en" {
+		t.Fatalf("popular: idioma esperado en, fue %q", svc.listLanguage)
+	}
+
+	SearchHandler(svc)(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/movies/search?q=matrix&language=es", nil))
+	if svc.listLanguage != "es" {
+		t.Fatalf("search: idioma esperado es, fue %q", svc.listLanguage)
+	}
+}
+
+func TestPopularHandler_InvalidLanguage(t *testing.T) {
+	svc := &fakeService{err: ErrInvalidLanguage}
+	rec := httptest.NewRecorder()
+	PopularHandler(svc)(rec, httptest.NewRequest(http.MethodGet, "/api/v1/movies/popular?language=fr", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status esperado %d, recibido %d", http.StatusBadRequest, rec.Code)
+	}
+}
+
+func TestPosterHandler(t *testing.T) {
+	newMux := func(svc *fakeService) *http.ServeMux {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/v1/movies/{id}/poster", PosterHandler(svc))
+		return mux
+	}
+	do := func(svc *fakeService, id string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		newMux(svc).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/movies/"+id+"/poster", nil))
+		return rec
+	}
+
+	svc := &fakeService{poster: "/en.jpg"}
+	rec := do(svc, "603")
+	if rec.Code != http.StatusOK || svc.posterID != 603 || !strings.Contains(rec.Body.String(), `"poster_path":"/en.jpg"`) {
+		t.Fatalf("respuesta inesperada: %d %s (id=%d)", rec.Code, rec.Body.String(), svc.posterID)
+	}
+	if rec := do(&fakeService{}, "abc"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("id inválido: se esperaba 400, fue %d", rec.Code)
+	}
+	if rec := do(&fakeService{err: ErrMovieNotFound}, "1"); rec.Code != http.StatusNotFound {
+		t.Fatalf("película inexistente: se esperaba 404, fue %d", rec.Code)
+	}
+	if rec := do(&fakeService{err: ErrUpstream}, "1"); rec.Code != http.StatusBadGateway {
+		t.Fatalf("error de TMDB: se esperaba 502, fue %d", rec.Code)
 	}
 }

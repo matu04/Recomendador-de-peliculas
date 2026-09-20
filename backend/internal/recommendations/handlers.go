@@ -19,6 +19,7 @@ type recommendationsService interface {
 	CreateRequest(ctx context.Context, userID uuid.UUID, params RequestParams) (Request, error)
 	GetRequest(ctx context.Context, userID, requestID uuid.UUID) (RequestView, error)
 	ListRequests(ctx context.Context, userID uuid.UUID) ([]RequestView, error)
+	Localize(ctx context.Context, views []RequestView, language string)
 	SetFeedback(ctx context.Context, userID, requestID uuid.UUID, interested bool) error
 	ClearFeedback(ctx context.Context, userID, requestID uuid.UUID) error
 }
@@ -61,7 +62,12 @@ type recommendationResponse struct {
 	TMDBMovieID int     `json:"tmdb_movie_id"`
 	Title       string  `json:"title"`
 	PosterPath  *string `json:"poster_path"`
-	Reasoning   string  `json:"reasoning"`
+	// Reasoning está en reasoning_language. Si se pidió otro idioma (?language=) y
+	// su traducción aún no está lista, viene vacío y translation_status es
+	// PENDING (o FAILED si no se pudo traducir); "" en translation_status = lista.
+	Reasoning         string `json:"reasoning"`
+	ReasoningLanguage string `json:"reasoning_language"`
+	TranslationStatus string `json:"translation_status"`
 }
 
 // listResponse es el historial: siempre {"requests":[...]}, con un slice vacío
@@ -86,9 +92,31 @@ func toRequestResponse(view RequestView) requestResponse {
 			Title:       view.Recommendation.Title,
 			PosterPath:  view.Recommendation.PosterPath,
 			Reasoning:   view.Recommendation.Reasoning,
+
+			ReasoningLanguage: view.Recommendation.Language,
+			TranslationStatus: translationStatusName(view.Recommendation.TranslationStatus),
 		}
 	}
 	return resp
+}
+
+// translationStatusName: "READY" cuando la explicación ya está en el idioma pedido.
+func translationStatusName(status TranslationStatus) string {
+	if status == "" {
+		return "READY"
+	}
+	return string(status)
+}
+
+// readLanguage lee el parámetro opcional ?language=es|en. Vacío = idioma original
+// de la recomendación. Si es inválido escribe 400 y devuelve ok=false.
+func readLanguage(w http.ResponseWriter, r *http.Request) (string, bool) {
+	language := r.URL.Query().Get("language")
+	if language != "" && !validLocales[language] {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "parámetro language inválido"})
+		return "", false
+	}
+	return language, true
 }
 
 type errorResponse struct {
@@ -193,6 +221,11 @@ func GetRequestHandler(svc recommendationsService) http.HandlerFunc {
 			return
 		}
 
+		language, ok := readLanguage(w, r)
+		if !ok {
+			return
+		}
+
 		view, err := svc.GetRequest(r.Context(), userID, requestID)
 		if err != nil {
 			switch {
@@ -208,7 +241,9 @@ func GetRequestHandler(svc recommendationsService) http.HandlerFunc {
 			return
 		}
 
-		writeJSON(w, http.StatusOK, toRequestResponse(view))
+		views := []RequestView{view}
+		svc.Localize(r.Context(), views, language)
+		writeJSON(w, http.StatusOK, toRequestResponse(views[0]))
 	}
 }
 
@@ -223,12 +258,19 @@ func ListRequestsHandler(svc recommendationsService) http.HandlerFunc {
 			return
 		}
 
+		language, ok := readLanguage(w, r)
+		if !ok {
+			return
+		}
+
 		views, err := svc.ListRequests(r.Context(), userID)
 		if err != nil {
 			log.Printf("error inesperado listando recommendation requests: %v", err)
 			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "error interno"})
 			return
 		}
+
+		svc.Localize(r.Context(), views, language)
 
 		resp := listResponse{Requests: make([]requestResponse, 0, len(views))}
 		for _, view := range views {

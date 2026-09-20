@@ -161,7 +161,7 @@ func TestProvider_SearchCandidates_MalformedJSONAndNetworkErrors_AreTemporary(t 
 func TestProvider_Search_StillWrapsErrUpstream_AndMarksPermanent(t *testing.T) {
 	provider := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
 
-	_, err := provider.Search(context.Background(), "x", 1)
+	_, err := provider.Search(context.Background(), "x", 1, "es-ES")
 	if !errors.Is(err, ErrUpstream) || !errors.Is(err, ErrUpstreamPermanent) {
 		t.Fatalf("se esperaba ErrUpstream y ErrUpstreamPermanent, fue %v", err)
 	}

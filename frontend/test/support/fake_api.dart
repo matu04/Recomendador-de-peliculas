@@ -152,11 +152,24 @@ class FakeApi {
   bool pollUnauthorized = false;
   bool failHistory = false;
   bool failPopular = false;
+
+  /// Populares que devuelve TMDB falso (por defecto, el catálogo completo).
+  List<(int, String, String)>? popularCatalog;
   bool failDetail = false;
   int _requestCounter = 0;
 
   final calls = <String>[];
   final bodies = <String, Object?>{};
+
+  /// Idioma ("es" o "en") de cada consulta al catálogo, en orden.
+  final languages = <String>[];
+
+  /// Títulos oficiales por película e idioma. Sin traducción para el idioma
+  /// pedido, TMDB devuelve el título original (el del [catalog]).
+  final translations = <int, Map<String, String>>{};
+
+  String _titleIn(int id, String fallback, String language) =>
+      translations[id]?[language] ?? fallback;
 
   int count(String call) => calls.where((c) => c == call).length;
 
@@ -169,6 +182,12 @@ class FakeApi {
   Future<http.Response> handle(http.Request request) async {
     final key = '${request.method} ${request.url.path}';
     calls.add(key);
+    final language = request.url.queryParameters['language'] ?? 'es';
+    if (request.url.path.startsWith('/api/v1/movies/') &&
+        request.url.path != '/api/v1/movies/genres' &&
+        !request.url.path.endsWith('/poster')) {
+      languages.add(language);
+    }
     if (request.bodyBytes.isNotEmpty) {
       final isJson = request.headers['Content-Type']?.contains('json') ?? false;
       bodies[key] = isJson ? jsonDecode(request.body) : request.bodyBytes;
@@ -266,7 +285,7 @@ class FakeApi {
             'error': 'error consultando el catálogo de películas',
           });
         }
-        return _json(200, _page(catalog));
+        return _json(200, _page(popularCatalog ?? catalog, language));
       case 'GET /api/v1/movies/search':
         if (failSearch) {
           return _json(502, {
@@ -276,7 +295,12 @@ class FakeApi {
         final q = (request.url.queryParameters['q'] ?? '').toLowerCase();
         return _json(
           200,
-          _page(catalog.where((m) => m.$2.toLowerCase().contains(q))),
+          _page(
+            (popularCatalog ?? catalog).where(
+              (m) => m.$2.toLowerCase().contains(q),
+            ),
+            language,
+          ),
         );
       case 'GET /api/v1/likes':
         return _json(200, {'likes': likes});
@@ -292,7 +316,12 @@ class FakeApi {
         if (failHistory) {
           return _json(500, {'error': 'error interno'});
         }
-        return _json(200, {'requests': requests});
+        return _json(200, {
+          'requests': [
+            for (final r in requests)
+              _localized(r, request.url.queryParameters['language']),
+          ],
+        });
     }
 
     final watchedMatch = RegExp(r'^/api/v1/watched/(\d+)(/rating)?$')
@@ -314,12 +343,22 @@ class FakeApi {
     final requestMatch = RegExp(r'^/api/v1/recommendations/([\w-]+)$')
         .firstMatch(request.url.path);
     if (requestMatch != null && request.method == 'GET') {
-      return _pollRecommendation(requestMatch.group(1)!);
+      return _pollRecommendation(
+        requestMatch.group(1)!,
+        request.url.queryParameters['language'],
+      );
+    }
+    final posterMatch = RegExp(r'^/api/v1/movies/(\d+)/poster$')
+        .firstMatch(request.url.path);
+    if (posterMatch != null && request.method == 'GET') {
+      if (failPoster) return _json(502, {'error': 'error consultando TMDB'});
+      // El backend falso siempre elige el póster en inglés.
+      return _json(200, {'poster_path': '/en${posterMatch.group(1)}.jpg'});
     }
     final detailMatch = RegExp(r'^/api/v1/movies/(\d+)$')
         .firstMatch(request.url.path);
     if (detailMatch != null && request.method == 'GET') {
-      return _movieDetail(int.parse(detailMatch.group(1)!));
+      return _movieDetail(int.parse(detailMatch.group(1)!), language);
     }
 
     final likeMatch = RegExp(r'^/api/v1/likes/(\d+)$')
@@ -516,7 +555,7 @@ class FakeApi {
     return _json(202, {'request_id': id, 'status': 'PENDING'});
   }
 
-  http.Response _pollRecommendation(String id) {
+  http.Response _pollRecommendation(String id, String? language) {
     if (pollUnauthorized) {
       return _json(401, {'error': 'token inválido'});
     }
@@ -541,7 +580,53 @@ class FakeApi {
             'No se pudo generar la recomendación por un error del servicio.';
       }
     }
-    return _json(200, item);
+    return _json(200, _localized(item, language));
+  }
+
+  /// Explicación "traducida" por el backend falso, por idioma.
+  static const translatedReasoning = {
+    'en': 'Because you like futuristic worlds and stories that make you think.',
+  };
+
+  /// Cantidad de consultas que responden PENDING (traduciendo) antes de entregar
+  /// la traducción.
+  int translationPendingPolls = 0;
+  bool failPoster = false;
+
+  /// Traducciones ya generadas ("solicitud:idioma"): el servidor real las guarda,
+  /// así que pedirlas otra vez no cuenta como una llamada nueva a Groq.
+  final generatedTranslations = <String>{};
+
+  /// La solicitud con su explicación en [language] (null = como se generó).
+  Map<String, dynamic> _localized(Map<String, dynamic> item, String? language) {
+    final rec = item['recommendation'] as Map<String, dynamic>?;
+    if (rec == null || language == null) return item;
+    if ((rec['reasoning_language'] as String? ?? 'es') == language) return item;
+    final key = '${item['request_id']}:$language';
+    if (!generatedTranslations.contains(key)) {
+      if (translationPendingPolls > 0) {
+        translationPendingPolls--;
+        return {
+          ...item,
+          'recommendation': {
+            ...rec,
+            'reasoning': '',
+            'reasoning_language': language,
+            'translation_status': 'PENDING',
+          },
+        };
+      }
+      generatedTranslations.add(key);
+    }
+    return {
+      ...item,
+      'recommendation': {
+        ...rec,
+        'reasoning': translatedReasoning[language] ?? rec['reasoning'],
+        'reasoning_language': language,
+        'translation_status': 'READY',
+      },
+    };
   }
 
   /// La película que "recomienda" el backend falso.
@@ -550,12 +635,14 @@ class FakeApi {
     'title': 'Blade Runner 2049',
     'poster_path': '/p335984.jpg',
     'reasoning': 'Porque te gustan los mundos futuristas y las historias que invitan a pensar.',
+    'reasoning_language': 'es',
+    'translation_status': 'READY',
   };
 
   /// Películas sin tráiler en la ficha.
   static const noTrailerIds = {264660};
 
-  http.Response _movieDetail(int id) {
+  http.Response _movieDetail(int id, String language) {
     if (failDetail) {
       return _json(502, {
         'error': 'error consultando el catálogo de películas',
@@ -565,10 +652,11 @@ class FakeApi {
     if (movie == null) {
       return _json(404, {'error': 'película no encontrada'});
     }
+    final title = _titleIn(movie.$1, movie.$2, language);
     return _json(200, {
       'id': movie.$1,
-      'title': movie.$2,
-      'overview': 'Sinopsis de ${movie.$2}.',
+      'title': title,
+      'overview': 'Sinopsis de $title.',
       'poster_path': '/p${movie.$1}.jpg',
       'release_date': movie.$3,
       'runtime': 136,
@@ -608,7 +696,10 @@ class FakeApi {
     };
   }
 
-  Map<String, dynamic> _page(Iterable<(int, String, String)> movies) => {
+  Map<String, dynamic> _page(
+    Iterable<(int, String, String)> movies,
+    String language,
+  ) => {
     'page': 1,
     'total_pages': 1,
     'total_results': movies.length,
@@ -616,7 +707,7 @@ class FakeApi {
       for (final m in movies)
         {
           'id': m.$1,
-          'title': m.$2,
+          'title': _titleIn(m.$1, m.$2, language),
           'poster_path': '',
           'overview': '',
           'release_date': m.$3,

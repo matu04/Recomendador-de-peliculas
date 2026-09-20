@@ -8,12 +8,14 @@ class MoviePosterCard extends StatefulWidget {
   const MoviePosterCard({
     super.key,
     required this.title,
+    required this.movieId,
     required this.posterPath,
     required this.onTap,
     this.subtitle,
   });
 
   final String title;
+  final int movieId;
   final String? posterPath;
   final String? subtitle;
   final VoidCallback onTap;
@@ -44,6 +46,7 @@ class _MoviePosterCardState extends State<MoviePosterCard> {
                 scale: _hovering ? 1.03 : 1,
                 duration: const Duration(milliseconds: 150),
                 child: PosterImage(
+                  movieId: widget.movieId,
                   posterPath: widget.posterPath,
                   elevated: true,
                   border: BorderSide(

@@ -46,10 +46,11 @@ const DefaultLanguage = "es"
 // Service con un fake, sin llamar a TMDB. *TMDBProvider la satisface
 // sin cambios.
 type movieProvider interface {
-	Popular(ctx context.Context, page int) (PagedResult, error)
-	Search(ctx context.Context, query string, page int) (PagedResult, error)
+	Popular(ctx context.Context, page int, tmdbLanguage string) (PagedResult, error)
+	Search(ctx context.Context, query string, page int, tmdbLanguage string) (PagedResult, error)
 	Genres(ctx context.Context, tmdbLanguage string) ([]Genre, error)
 	Detail(ctx context.Context, id int, tmdbLanguage string) (MovieDetail, error)
+	Poster(ctx context.Context, id int) (string, error)
 }
 
 type cachedGenres struct {
@@ -71,7 +72,20 @@ type Service struct {
 	inflight map[string]*genresCall // renovaciones en curso en ESTE proceso, por idioma
 	lockWait time.Duration
 	lockPoll time.Duration
+
+	// Caché en memoria del póster elegido por película (ver Poster).
+	posterMu    sync.Mutex
+	posterCache map[int]cachedPoster
 }
+
+type cachedPoster struct {
+	path      string
+	expiresAt time.Time
+}
+
+// posterCacheTTL: el póster elegido casi nunca cambia; se consulta a TMDB como
+// mucho una vez por día y película.
+const posterCacheTTL = 24 * time.Hour
 
 // genresCall es una renovación en curso: quienes piden el mismo idioma mientras
 // tanto esperan su resultado en vez de llamar otra vez a TMDB (single-flight).
@@ -89,6 +103,8 @@ func NewService(provider movieProvider) *Service {
 		inflight:   make(map[string]*genresCall),
 		lockWait:   genresLockWait,
 		lockPoll:   genresLockPoll,
+
+		posterCache: make(map[int]cachedPoster),
 	}
 }
 
@@ -99,21 +115,44 @@ func (s *Service) WithGenreCache(cache GenreCache) *Service {
 	return s
 }
 
-func (s *Service) Popular(ctx context.Context, page int) (PagedResult, error) {
+// Popular devuelve las populares con los títulos en el idioma pedido ("es" o
+// "en"; vacío = español).
+func (s *Service) Popular(ctx context.Context, page int, language string) (PagedResult, error) {
 	if !validPage(page) {
 		return PagedResult{}, ErrInvalidPage
 	}
-	return s.provider.Popular(ctx, page)
+	tmdbLanguage, err := tmdbLanguageFor(language)
+	if err != nil {
+		return PagedResult{}, err
+	}
+	return s.provider.Popular(ctx, page, tmdbLanguage)
 }
 
-func (s *Service) Search(ctx context.Context, query string, page int) (PagedResult, error) {
+func (s *Service) Search(ctx context.Context, query string, page int, language string) (PagedResult, error) {
 	if query == "" {
 		return PagedResult{}, ErrEmptyQuery
 	}
 	if !validPage(page) {
 		return PagedResult{}, ErrInvalidPage
 	}
-	return s.provider.Search(ctx, query, page)
+	tmdbLanguage, err := tmdbLanguageFor(language)
+	if err != nil {
+		return PagedResult{}, err
+	}
+	return s.provider.Search(ctx, query, page, tmdbLanguage)
+}
+
+// tmdbLanguageFor traduce el idioma de la aplicación ("" = el por defecto) a la
+// etiqueta de TMDB.
+func tmdbLanguageFor(language string) (string, error) {
+	if language == "" {
+		language = DefaultLanguage
+	}
+	tmdbLanguage, ok := tmdbLanguages[language]
+	if !ok {
+		return "", ErrInvalidLanguage
+	}
+	return tmdbLanguage, nil
 }
 
 func validPage(page int) bool {
@@ -285,4 +324,30 @@ func (s *Service) Detail(ctx context.Context, id int, language string) (MovieDet
 		return MovieDetail{}, ErrInvalidLanguage
 	}
 	return s.provider.Detail(ctx, id, tmdbLanguage)
+}
+
+// Poster devuelve el póster de la película que se muestra en toda la interfaz
+// (oficial en inglés, con alternativas: ver TMDBProvider.Poster). Es independiente
+// del idioma del usuario. Se cachea en memoria para no consultar a TMDB cada vez
+// que se muestra el mismo póster; los errores no se cachean. "" = sin póster.
+func (s *Service) Poster(ctx context.Context, id int) (string, error) {
+	if id <= 0 {
+		return "", ErrInvalidMovieID
+	}
+
+	s.posterMu.Lock()
+	cached, found := s.posterCache[id]
+	s.posterMu.Unlock()
+	if found && s.now().Before(cached.expiresAt) {
+		return cached.path, nil
+	}
+
+	path, err := s.provider.Poster(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	s.posterMu.Lock()
+	s.posterCache[id] = cachedPoster{path: path, expiresAt: s.now().Add(posterCacheTTL)}
+	s.posterMu.Unlock()
+	return path, nil
 }

@@ -5,8 +5,10 @@ import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/poster_image.dart';
 import '../../l10n/app_localizations.dart';
+import '../movies/localized_title.dart';
 import '../movies/movie_detail_dialog.dart';
 import 'recommendation.dart';
+import 'recommendation_reasoning.dart';
 import 'feedback_buttons.dart';
 import 'recommendation_controller.dart';
 import 'status_pill.dart';
@@ -28,6 +30,13 @@ class RecommendationResultCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final text = Theme.of(context).textTheme;
+    final source = ReasoningSource(requestId: requestId, movie: movie);
+    final title = localizedTitle(
+      context,
+      ref,
+      movieId: movie.tmdbMovieId,
+      savedTitle: movie.title,
+    );
 
     final details = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -35,7 +44,7 @@ class RecommendationResultCard extends ConsumerWidget {
         Text(l10n.recoResultTitle.toUpperCase(), style: text.labelSmall),
         const SizedBox(height: AppSpacing.md),
         Text(
-          movie.title,
+          title,
           key: const Key('result_title'),
           style: text.headlineMedium?.copyWith(fontSize: 34),
         ),
@@ -58,9 +67,9 @@ class RecommendationResultCard extends ConsumerWidget {
                 style: text.titleSmall?.copyWith(color: AppColors.accent),
               ),
               const SizedBox(height: AppSpacing.sm),
-              Text(
-                movie.reasoning,
-                key: const Key('result_reasoning'),
+              RecommendationReasoning(
+                source: source,
+                textKey: const Key('result_reasoning'),
                 style: text.bodyLarge?.copyWith(height: 1.6),
               ),
             ],
@@ -81,9 +90,9 @@ class RecommendationResultCard extends ConsumerWidget {
               onPressed: () => showMovieDetailDialog(
                 context,
                 movieId: movie.tmdbMovieId,
-                title: movie.title,
+                title: title,
                 posterPath: movie.posterPath,
-                reasoning: movie.reasoning,
+                reasoning: source,
               ),
               label: Text(l10n.recoViewDetails),
             ),
@@ -112,6 +121,7 @@ class RecommendationResultCard extends ConsumerWidget {
           final poster = SizedBox(
             width: wide ? 250 : 200,
             child: PosterImage(
+              movieId: movie.tmdbMovieId,
               posterPath: movie.posterPath,
               size: PosterSize.w500,
               elevated: true,

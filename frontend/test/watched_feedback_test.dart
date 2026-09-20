@@ -330,7 +330,13 @@ void main() {
         expect(find.byIcon(Icons.thumb_down), findsNothing);
         expect(api.requests.first['feedback'], isNull);
         // Nunca pide una explicación.
-        expect(find.byType(TextField), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('recommendation_result')),
+            matching: find.byType(TextField),
+          ),
+          findsNothing,
+        );
       },
     );
 
@@ -458,23 +464,27 @@ void main() {
     testWidgets('el perfil y la ficha no desbordan con vistas y feedback', (
       tester,
     ) async {
-      final api = completedUser(
-        initialWatched: [
-          watchedItem(
-            157336,
-            'Interstellar: un título bastante largo',
-            rating: 4,
-          ),
-        ],
-        initialRequests: [
-          FakeApi.request(
-            'req-a',
-            'COMPLETED',
-            recommendation: FakeApi.recommendedMovie,
-            feedback: true,
-          ),
-        ],
-      );
+      final api =
+          completedUser(
+              initialWatched: [
+                watchedItem(
+                  157336,
+                  'Interstellar: un título bastante largo',
+                  rating: 4,
+                ),
+              ],
+              initialRequests: [
+                FakeApi.request(
+                  'req-a',
+                  'COMPLETED',
+                  recommendation: FakeApi.recommendedMovie,
+                  feedback: true,
+                ),
+              ],
+            )
+            ..translations[157336] = {
+              'es': 'Interstellar: un título bastante largo',
+            };
       await pumpApp(tester, api, loggedIn: true, size: const Size(360, 800));
       await openProfile(tester);
       expect(tester.takeException(), isNull);

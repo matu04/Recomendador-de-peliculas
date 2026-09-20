@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../features/movies/movies_repository.dart';
 import '../theme/app_tokens.dart';
 
 /// Base de los pósters. Por defecto es relativa: nginx sirve /img y pide la
@@ -19,9 +21,16 @@ String? posterUrl(String? posterPath, PosterSize size) {
 
 /// Póster con proporción 2:3. Sin póster (o si falla la carga) muestra un
 /// marcador con un icono, para que el diseño no cambie.
-class PosterImage extends StatelessWidget {
+///
+/// Es el único lugar que decide qué póster se ve: con [movieId] se muestra el
+/// original en inglés (el idioma de la interfaz no cambia el póster), pedido a la
+/// API y guardado mientras dure la sesión. Mientras se resuelve se ve el marcador;
+/// si la API no puede darlo se usa [posterPath] (el guardado), para que la
+/// película no quede sin imagen. Sin [movieId] se usa [posterPath] tal cual.
+class PosterImage extends ConsumerWidget {
   const PosterImage({
     super.key,
+    required this.movieId,
     required this.posterPath,
     this.size = PosterSize.w342,
     this.radius = AppRadius.md,
@@ -29,6 +38,7 @@ class PosterImage extends StatelessWidget {
     this.elevated = false,
   });
 
+  final int? movieId;
   final String? posterPath;
   final PosterSize size;
   final double radius;
@@ -41,8 +51,17 @@ class PosterImage extends StatelessWidget {
   final bool elevated;
 
   @override
-  Widget build(BuildContext context) {
-    final url = posterUrl(posterPath, size);
+  Widget build(BuildContext context, WidgetRef ref) {
+    final id = movieId;
+    final resolving = id == null ? null : ref.watch(englishPosterProvider(id));
+    final path = resolving == null
+        ? posterPath
+        : resolving.when(
+            data: (english) => english ?? posterPath,
+            error: (_, _) => posterPath,
+            loading: () => null,
+          );
+    final url = posterUrl(path, size);
     final borderRadius = BorderRadius.circular(radius);
     final poster = ClipRRect(
       borderRadius: borderRadius,

@@ -10,10 +10,11 @@ import (
 )
 
 type moviesService interface {
-	Popular(ctx context.Context, page int) (PagedResult, error)
-	Search(ctx context.Context, query string, page int) (PagedResult, error)
+	Popular(ctx context.Context, page int, language string) (PagedResult, error)
+	Search(ctx context.Context, query string, page int, language string) (PagedResult, error)
 	Genres(ctx context.Context, language string) ([]Genre, error)
 	Detail(ctx context.Context, id int, language string) (MovieDetail, error)
+	Poster(ctx context.Context, id int) (string, error)
 }
 
 type errorResponse struct {
@@ -27,7 +28,7 @@ func PopularHandler(svc moviesService) http.HandlerFunc {
 			return
 		}
 
-		result, err := svc.Popular(r.Context(), page)
+		result, err := svc.Popular(r.Context(), page, r.URL.Query().Get("language"))
 		writeMoviesResult(w, result, err)
 	}
 }
@@ -45,7 +46,7 @@ func SearchHandler(svc moviesService) http.HandlerFunc {
 			return
 		}
 
-		result, err := svc.Search(r.Context(), query, page)
+		result, err := svc.Search(r.Context(), query, page, r.URL.Query().Get("language"))
 		writeMoviesResult(w, result, err)
 	}
 }
@@ -129,10 +130,45 @@ func DetailHandler(svc moviesService) http.HandlerFunc {
 	}
 }
 
+type posterResponse struct {
+	PosterPath string `json:"poster_path"`
+}
+
+// PosterHandler devuelve el póster que debe mostrarse para una película (en
+// inglés, con alternativas). No depende del idioma. poster_path es "" si la
+// película no tiene ninguno.
+func PosterHandler(svc moviesService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.Atoi(r.PathValue("id"))
+		if err != nil || id <= 0 {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "id de película inválido"})
+			return
+		}
+
+		path, err := svc.Poster(r.Context(), id)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrInvalidMovieID):
+				writeJSON(w, http.StatusBadRequest, errorResponse{Error: "id de película inválido"})
+			case errors.Is(err, ErrMovieNotFound):
+				writeJSON(w, http.StatusNotFound, errorResponse{Error: "película no encontrada"})
+			case errors.Is(err, ErrUpstream):
+				log.Printf("error consultando TMDB: %v", err)
+				writeJSON(w, http.StatusBadGateway, errorResponse{Error: "error consultando el catálogo de películas"})
+			default:
+				log.Printf("error inesperado en movies: %v", err)
+				writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "error interno"})
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, posterResponse{PosterPath: path})
+	}
+}
+
 func writeMoviesResult(w http.ResponseWriter, result PagedResult, err error) {
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrInvalidPage), errors.Is(err, ErrEmptyQuery):
+		case errors.Is(err, ErrInvalidPage), errors.Is(err, ErrEmptyQuery), errors.Is(err, ErrInvalidLanguage):
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "parámetros inválidos"})
 		case errors.Is(err, ErrUpstream):
 			log.Printf("error consultando TMDB: %v", err)

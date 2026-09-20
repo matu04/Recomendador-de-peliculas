@@ -21,11 +21,23 @@ import 'movies_repository.dart';
 /// No hace scroll por sí mismo: se ubica dentro de una lista o un diálogo con
 /// desplazamiento.
 class MovieSearchPicker extends ConsumerStatefulWidget {
-  const MovieSearchPicker({super.key, this.onOpen});
+  const MovieSearchPicker({
+    super.key,
+    this.onOpen,
+    this.popularLimit,
+    this.minPosterWidth = 150,
+  });
 
   /// Si se indica, tocar un póster abre esta acción (por ejemplo la ficha) en
   /// vez de alternar la favorita.
   final void Function(Movie movie)? onOpen;
+
+  /// Tope de populares que se muestran sin texto de búsqueda (sin límite si es
+  /// nulo). No afecta a los resultados de una búsqueda.
+  final int? popularLimit;
+
+  /// Ancho mínimo de cada póster; define cuántas columnas entran.
+  final double minPosterWidth;
 
   @override
   ConsumerState<MovieSearchPicker> createState() => _MovieSearchPickerState();
@@ -74,7 +86,8 @@ class _MovieSearchPickerState extends ConsumerState<MovieSearchPicker> {
     final text = Theme.of(context).textTheme;
     final favorites = ref.watch(favoritesControllerProvider).value ?? const [];
     final favoriteIds = {for (final f in favorites) f.tmdbMovieId};
-    final results = ref.watch(movieSearchProvider(_query));
+    final language = Localizations.localeOf(context).languageCode;
+    final results = ref.watch(movieSearchProvider((_query, language)));
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -103,32 +116,40 @@ class _MovieSearchPickerState extends ConsumerState<MovieSearchPicker> {
             padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
             child: Text(l10n.searchError, key: const Key('search_error')),
           ),
-          data: (movies) => movies.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
-                  child: Text(
-                    l10n.searchNoResults,
-                    key: const Key('search_empty'),
-                    style: text.bodyLarge?.copyWith(
-                      color: AppColors.textSecondary,
+          data: (all) {
+            final limit = widget.popularLimit;
+            final movies = _query.isEmpty && limit != null
+                ? all.take(limit).toList()
+                : all;
+            return movies.isEmpty
+                ? Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: AppSpacing.lg,
                     ),
-                  ),
-                )
-              : PosterWrap(
-                  minItemWidth: 150,
-                  children: [
-                    for (final movie in movies)
-                      _MovieTile(
-                        movie: movie,
-                        isFavorite: favoriteIds.contains(movie.id),
-                        busy: _busy.contains(movie.id),
-                        openOnly: widget.onOpen != null,
-                        onToggle: () => widget.onOpen != null
-                            ? widget.onOpen!(movie)
-                            : _toggle(movie, favoriteIds.contains(movie.id)),
+                    child: Text(
+                      l10n.searchNoResults,
+                      key: const Key('search_empty'),
+                      style: text.bodyLarge?.copyWith(
+                        color: AppColors.textSecondary,
                       ),
-                  ],
-                ),
+                    ),
+                  )
+                : PosterWrap(
+                    minItemWidth: widget.minPosterWidth,
+                    children: [
+                      for (final movie in movies)
+                        _MovieTile(
+                          movie: movie,
+                          isFavorite: favoriteIds.contains(movie.id),
+                          busy: _busy.contains(movie.id),
+                          openOnly: widget.onOpen != null,
+                          onToggle: () => widget.onOpen != null
+                              ? widget.onOpen!(movie)
+                              : _toggle(movie, favoriteIds.contains(movie.id)),
+                        ),
+                    ],
+                  );
+          },
         ),
       ],
     );
@@ -174,6 +195,7 @@ class _MovieTile extends StatelessWidget {
             Stack(
               children: [
                 PosterImage(
+                  movieId: movie.id,
                   posterPath: movie.posterPath,
                   size: PosterSize.w342,
                   border: BorderSide(

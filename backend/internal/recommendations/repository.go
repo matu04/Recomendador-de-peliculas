@@ -3,6 +3,7 @@ package recommendations
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -201,7 +202,7 @@ func (r *Repository) Complete(ctx context.Context, id uuid.UUID, rec Recommendat
 //   - El aislamiento por usuario (WHERE r.user_id) es parte de la propia
 //     sentencia: nunca se filtra después en Go.
 const requestViewSelect = `SELECT r.id, r.user_id, r.status, r.attempts, r.last_error, r.created_at, r.updated_at,
-		rec.tmdb_movie_id, rec.title, rec.poster_path, rec.reasoning, fb.is_positive
+		rec.tmdb_movie_id, rec.title, rec.poster_path, rec.reasoning, fb.is_positive, rec.id, r.locale
 	 FROM recommendation_requests r
 	 LEFT JOIN recommendations rec
 	        ON rec.request_id = r.id AND r.status = 'COMPLETED'::recommendation_status
@@ -283,10 +284,12 @@ func scanRequestView(row rowScanner) (RequestView, error) {
 	var status string
 	var movieID *int
 	var title, posterPath, reasoning *string
+	var recommendationID *uuid.UUID
+	var locale string
 
 	err := row.Scan(
 		&view.ID, &view.UserID, &status, &view.Attempts, &view.LastError, &view.CreatedAt, &view.UpdatedAt,
-		&movieID, &title, &posterPath, &reasoning, &view.Feedback,
+		&movieID, &title, &posterPath, &reasoning, &view.Feedback, &recommendationID, &locale,
 	)
 	if err != nil {
 		return RequestView{}, err
@@ -295,12 +298,14 @@ func scanRequestView(row rowScanner) (RequestView, error) {
 
 	// tmdb_movie_id, title y reasoning son NOT NULL en la tabla: si el JOIN
 	// encontró la fila, los tres vienen informados.
-	if movieID != nil && title != nil && reasoning != nil {
+	if movieID != nil && title != nil && reasoning != nil && recommendationID != nil {
 		view.Recommendation = &Recommendation{
 			TMDBMovieID: *movieID,
 			Title:       *title,
 			PosterPath:  posterPath,
 			Reasoning:   *reasoning,
+			ID:          *recommendationID,
+			Language:    locale,
 		}
 	}
 	return view, nil
@@ -417,4 +422,115 @@ func (r *Repository) ListFeedbackByUser(ctx context.Context, userID uuid.UUID) (
 		entries = append(entries, e)
 	}
 	return entries, rows.Err()
+}
+
+// EnsureTranslations devuelve la traducción vigente de cada recomendación al
+// idioma pedido y deja registrada la que falta, en una sola transacción:
+//
+//   - sin fila: la crea PENDING;
+//   - FAILED desde hace más de translationRetryAfterFailure: la vuelve a PENDING;
+//   - PENDING desde hace más de translationStalePending (por ejemplo, se perdió el
+//     mensaje de Redis): se marca de nuevo para reencolarla.
+//
+// El segundo valor son las recomendaciones que hay que encolar. Una traducción
+// COMPLETED nunca se toca: se reutiliza sin volver a llamar a Groq.
+func (r *Repository) EnsureTranslations(ctx context.Context, recommendationIDs []uuid.UUID, language string) (map[uuid.UUID]Translation, []uuid.UUID, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	now := time.Now()
+	rows, err := tx.Query(ctx,
+		`INSERT INTO recommendation_translations (recommendation_id, language)
+		 SELECT unnest($1::uuid[]), $2::text
+		 ON CONFLICT (recommendation_id, language) DO UPDATE
+		     SET status = 'PENDING', updated_at = now()
+		     WHERE (recommendation_translations.status = 'FAILED'
+		            AND recommendation_translations.updated_at < $3)
+		        OR (recommendation_translations.status = 'PENDING'
+		            AND recommendation_translations.updated_at < $4)
+		 RETURNING recommendation_id`,
+		recommendationIDs, language,
+		now.Add(-translationRetryAfterFailure), now.Add(-translationStalePending),
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	toEnqueue, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, nil, err
+	}
+
+	rows, err = tx.Query(ctx,
+		`SELECT recommendation_id, status, COALESCE(reasoning, '')
+		 FROM recommendation_translations
+		 WHERE recommendation_id = ANY($1::uuid[]) AND language = $2`,
+		recommendationIDs, language,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	translations := make(map[uuid.UUID]Translation, len(recommendationIDs))
+	for rows.Next() {
+		var id uuid.UUID
+		var status, reasoning string
+		if err := rows.Scan(&id, &status, &reasoning); err != nil {
+			return nil, nil, err
+		}
+		translations[id] = Translation{Status: TranslationStatus(status), Reasoning: reasoning}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+	return translations, toEnqueue, nil
+}
+
+// ClaimTranslation devuelve el texto original de una traducción PENDING. ok=false
+// si ya no corresponde traducir (no existe o ya terminó: mensaje duplicado).
+func (r *Repository) ClaimTranslation(ctx context.Context, recommendationID uuid.UUID, language string) (TranslationSource, bool, error) {
+	var source TranslationSource
+	err := r.pool.QueryRow(ctx,
+		`SELECT rec.reasoning, req.locale
+		 FROM recommendation_translations t
+		 JOIN recommendations rec ON rec.id = t.recommendation_id
+		 JOIN recommendation_requests req ON req.id = rec.request_id
+		 WHERE t.recommendation_id = $1 AND t.language = $2 AND t.status = 'PENDING'`,
+		recommendationID, language,
+	).Scan(&source.Reasoning, &source.Language)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TranslationSource{}, false, nil
+	}
+	if err != nil {
+		return TranslationSource{}, false, err
+	}
+	return source, true, nil
+}
+
+// CompleteTranslation guarda el texto traducido. Solo actúa sobre una traducción
+// PENDING: no toca la recomendación original ni ninguna otra tabla.
+func (r *Repository) CompleteTranslation(ctx context.Context, recommendationID uuid.UUID, language, reasoning string) error {
+	_, err := r.pool.Exec(ctx,
+		`UPDATE recommendation_translations
+		 SET status = 'COMPLETED', reasoning = $3, updated_at = now()
+		 WHERE recommendation_id = $1 AND language = $2 AND status = 'PENDING'`,
+		recommendationID, language, reasoning,
+	)
+	return err
+}
+
+// FailTranslation marca FAILED una traducción PENDING (reintentos agotados o error
+// definitivo). La API la reintenta pasado translationRetryAfterFailure.
+func (r *Repository) FailTranslation(ctx context.Context, recommendationID uuid.UUID, language string) error {
+	_, err := r.pool.Exec(ctx,
+		`UPDATE recommendation_translations
+		 SET status = 'FAILED', updated_at = now()
+		 WHERE recommendation_id = $1 AND language = $2 AND status = 'PENDING'`,
+		recommendationID, language,
+	)
+	return err
 }

@@ -20,6 +20,24 @@ enum RecommendationStatus {
       this == pending || this == processing || this == retrying;
 }
 
+/// Estado de la explicación en el idioma pedido.
+enum ReasoningStatus {
+  /// [RecommendedMovie.reasoning] ya está en el idioma pedido.
+  ready,
+
+  /// Se está traduciendo: todavía no hay texto en ese idioma.
+  pending,
+
+  /// No se pudo traducir; el servidor lo reintenta pasado un tiempo.
+  failed;
+
+  static ReasoningStatus fromApi(String? value) => switch (value) {
+    'PENDING' => pending,
+    'FAILED' => failed,
+    _ => ready,
+  };
+}
+
 /// Película recomendada: snapshot mínimo más la explicación personalizada.
 class RecommendedMovie {
   const RecommendedMovie({
@@ -27,6 +45,8 @@ class RecommendedMovie {
     required this.title,
     required this.reasoning,
     this.posterPath,
+    this.reasoningLanguage,
+    this.reasoningStatus = ReasoningStatus.ready,
   });
 
   factory RecommendedMovie.fromJson(Map<String, dynamic> json) =>
@@ -35,12 +55,37 @@ class RecommendedMovie {
         title: json['title'] as String,
         posterPath: json['poster_path'] as String?,
         reasoning: json['reasoning'] as String,
+        reasoningLanguage: json['reasoning_language'] as String?,
+        reasoningStatus: ReasoningStatus.fromApi(
+          json['translation_status'] as String?,
+        ),
       );
 
   final int tmdbMovieId;
   final String title;
   final String? posterPath;
+
+  /// Vacía si se pidió otro idioma y aún no está traducida (ver [reasoningStatus]).
   final String reasoning;
+
+  /// Idioma de [reasoning] ("es" o "en"); null si el servidor no lo informa.
+  final String? reasoningLanguage;
+  final ReasoningStatus reasoningStatus;
+
+  /// La explicación ya está lista en [language]: se puede mostrar sin consultar.
+  bool hasReasoningIn(String language) =>
+      reasoningStatus == ReasoningStatus.ready &&
+      reasoning.isNotEmpty &&
+      reasoningLanguage == language;
+}
+
+/// De dónde sale la explicación que se muestra: la solicitud (para pedirla en
+/// otro idioma) y la recomendación tal como llegó.
+class ReasoningSource {
+  const ReasoningSource({required this.requestId, required this.movie});
+
+  final String requestId;
+  final RecommendedMovie movie;
 }
 
 class RecommendationRequest {

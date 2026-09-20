@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -8,23 +10,25 @@ import '../../l10n/app_localizations.dart';
 import '../movies/movie_detail_dialog.dart';
 import '../movies/movies_repository.dart';
 
-/// Tres películas destacadas de TMDB (sin Groq). Título y póster abren la ficha.
+/// Ancho máximo de cada póster destacado (un póster 2:3 de 200 mide 300 de alto).
+const _maxPosterWidth = 200.0;
+
+/// Películas destacadas de TMDB (sin Groq), con el título en el idioma de la
+/// interfaz. Título y póster abren la ficha.
 class FeaturedSection extends ConsumerWidget {
   const FeaturedSection({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
-    final featured = ref.watch(featuredMoviesProvider);
+    final language = Localizations.localeOf(context).languageCode;
+    final featured = ref.watch(featuredMoviesProvider(language));
 
     return Column(
       key: const Key('featured_section'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SectionHeader(
-          title: l10n.featuredTitle,
-          subtitle: l10n.featuredSubtitle,
-        ),
+        SectionHeader(title: l10n.featuredTitle),
         featured.when(
           loading: () => const Padding(
             padding: EdgeInsets.all(AppSpacing.xl),
@@ -39,20 +43,27 @@ class FeaturedSection extends ConsumerWidget {
                 ),
               ),
               TextButton(
-                onPressed: () => ref.invalidate(featuredMoviesProvider),
+                onPressed: () =>
+                    ref.invalidate(featuredMoviesProvider(language)),
                 child: Text(l10n.retryButton),
               ),
             ],
           ),
           data: (movies) => LayoutBuilder(
             builder: (context, constraints) {
-              // En móvil los pósters van más juntos para que los tres quepan
-              // con un tamaño razonable, sin desplazamiento horizontal.
+              // En móvil los pósters van más juntos para que los cuatro quepan
+              // sin desplazamiento horizontal. En pantallas anchas se acota su
+              // ancho para que la fila no ocupe demasiado alto y se centra.
               final gap = constraints.maxWidth < AppBreakpoints.wide
-                  ? AppSpacing.md
+                  ? AppSpacing.sm
                   : AppSpacing.xl;
-              final width = (constraints.maxWidth - 2 * gap) / 3;
+              final width = math.min(
+                _maxPosterWidth,
+                (constraints.maxWidth - (featuredMovieCount - 1) * gap) /
+                    featuredMovieCount,
+              );
               return Row(
+                mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   for (final (index, movie) in movies.indexed) ...[
@@ -63,6 +74,7 @@ class FeaturedSection extends ConsumerWidget {
                         key: Key('featured_movie_${movie.id}'),
                         title: movie.title,
                         subtitle: movie.year,
+                        movieId: movie.id,
                         posterPath: movie.posterPath,
                         onTap: () => showMovieDetailDialog(
                           context,

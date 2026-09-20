@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:movie_recommender/core/widgets/pagination_bar.dart';
 import 'package:movie_recommender/features/profile/profile_sections.dart';
 
 import 'support/fake_api.dart';
@@ -273,16 +274,16 @@ void main() {
       expect(find.byKey(const Key('profile_watched_1012')), findsNothing);
     });
 
-    testWidgets('"Me interesa": siete por página', (tester) async {
+    testWidgets('"Me interesa": cinco por página', (tester) async {
       final api = completedUser(initialInterests: _interests(9));
       await pumpApp(tester, api, loggedIn: true, size: const Size(1280, 3000));
       await openProfile(tester);
 
-      expect(interestsPageSize, 7);
-      for (final n in [9, 8, 7, 6, 5, 4, 3]) {
+      expect(interestsPageSize, 5);
+      for (final n in [9, 8, 7, 6, 5]) {
         expect(find.byKey(Key('profile_interest_${2000 + n}')), findsOneWidget);
       }
-      expect(find.byKey(const Key('profile_interest_2002')), findsNothing);
+      expect(find.byKey(const Key('profile_interest_2004')), findsNothing);
       expect(
         find.descendant(
           of: find.byKey(const Key('profile_interests')),
@@ -293,10 +294,66 @@ void main() {
 
       await tester.tap(find.byKey(const Key('interests_pagination_next')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('profile_interest_2002')), findsOneWidget);
+      expect(find.byKey(const Key('profile_interest_2004')), findsOneWidget);
       expect(find.byKey(const Key('profile_interest_2001')), findsOneWidget);
       expect(find.byKey(const Key('profile_interest_2009')), findsNothing);
     });
+
+    // Límites de la paginación de Vistas: (total, páginas, visibles en la 1).
+    for (final (total, pages, onFirst) in [
+      (0, 0, 0),
+      (1, 1, 1),
+      (5, 1, 5),
+      (6, 2, 5),
+      (10, 2, 5),
+      (11, 3, 5),
+    ]) {
+      testWidgets('vistas con $total películas: $pages páginas', (
+        tester,
+      ) async {
+        final api = completedUser(initialWatched: _watched(total));
+        await pumpApp(
+          tester,
+          api,
+          loggedIn: true,
+          size: const Size(1280, 3000),
+        );
+        await openProfile(tester);
+
+        expect(pageCount(total, watchedPageSize), pages);
+        final visible = [
+          for (var n = 1; n <= total; n++)
+            if (find
+                .byKey(Key('profile_watched_${1000 + n}'))
+                .evaluate()
+                .isNotEmpty)
+              n,
+        ];
+        expect(visible.length, onFirst);
+        // La página 1 muestra las más recientes.
+        expect(
+          visible,
+          [for (var n = total; n > total - onFirst; n--) n].reversed.toList(),
+        );
+        // La barra solo aparece si hay más de una página.
+        expect(
+          find.byKey(const Key('watched_pagination_next')),
+          pages > 1 ? findsOneWidget : findsNothing,
+        );
+        if (pages > 1) {
+          await tester.tap(find.byKey(Key('watched_pagination_page_$pages')));
+          await tester.pumpAndSettle();
+          // La última página tiene el resto y arranca en la más antigua.
+          final rest = total - (pages - 1) * watchedPageSize;
+          expect(find.byKey(const Key('profile_watched_1001')), findsOneWidget);
+          expect(
+            find.byKey(Key('profile_watched_${1000 + total}')),
+            findsNothing,
+          );
+          expect(rest, greaterThan(0));
+        }
+      });
+    }
 
     testWidgets('cada paginación es independiente de la otra', (tester) async {
       final api = completedUser(
@@ -347,7 +404,7 @@ void main() {
     testWidgets(
       'quitar el último de la última página vuelve a una página válida',
       (tester) async {
-        final api = completedUser(initialInterests: _interests(8));
+        final api = completedUser(initialInterests: _interests(6));
         await pumpApp(
           tester,
           api,
@@ -361,8 +418,8 @@ void main() {
 
         await tapKey(tester, 'remove_interest_2001');
 
-        // Quedan 7: una sola página, con sus 7 elementos y sin paginador.
-        expect(find.byKey(const Key('profile_interest_2008')), findsOneWidget);
+        // Quedan 5: una sola página, con sus 5 elementos y sin paginador.
+        expect(find.byKey(const Key('profile_interest_2006')), findsOneWidget);
         expect(
           find.byKey(const Key('interests_pagination_next')),
           findsNothing,

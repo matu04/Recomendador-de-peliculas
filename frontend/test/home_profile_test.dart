@@ -27,10 +27,61 @@ Future<void> openProfile(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+Finder _in(String key, String text) =>
+    find.descendant(of: find.byKey(Key(key)), matching: find.text(text));
+
+/// 25 populares falsas con ids 9001..9025 (más que el tope de Inicio).
+final _manyPopular = [
+  for (var i = 1; i <= 25; i++) (9000 + i, 'Popular $i', '2020-01-01'),
+];
+
 void main() {
+  group('populares de Inicio', () {
+    testWidgets('muestra como máximo 18 y no carga más al desplazarse', (
+      tester,
+    ) async {
+      final api = completedUser()..popularCatalog = _manyPopular;
+      await pumpApp(tester, api, loggedIn: true, size: const Size(1280, 6000));
+
+      expect(find.byKey(const Key('movie_tile_9018')), findsOneWidget);
+      expect(find.byKey(const Key('movie_tile_9019')), findsNothing);
+      expect(
+        find.byWidgetPredicate(
+          (w) => w.key.toString().startsWith("[<'movie_tile_"),
+        ),
+        findsNWidgets(18),
+      );
+
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -3000));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('movie_tile_9019')), findsNothing);
+      expect(api.count('GET /api/v1/movies/popular'), lessThanOrEqualTo(2));
+    });
+
+    testWidgets('con menos de 18 muestra todas y la búsqueda no se limita', (
+      tester,
+    ) async {
+      final api = completedUser();
+      await pumpApp(tester, api, loggedIn: true, size: const Size(1280, 6000));
+      expect(find.byKey(const Key('movie_tile_438631')), findsOneWidget);
+
+      api.popularCatalog = _manyPopular;
+      await tester.enterText(
+        find.byKey(const Key('movie_search_field')),
+        'popular',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      // La búsqueda no aplica el tope de populares: aparecen las 25.
+      expect(api.count('GET /api/v1/movies/search'), 1);
+      expect(find.byKey(const Key('movie_tile_9025')), findsOneWidget);
+      expect(find.byKey(const Key('movie_tile_9019')), findsOneWidget);
+    });
+  });
+
   group('destacadas y ficha', () {
     testWidgets(
-      'Inicio muestra tres destacadas sin pedir nada a Groq y cada una abre su ficha',
+      'Inicio muestra cuatro destacadas sin subtítulo ni Groq y cada una abre su ficha',
       (tester) async {
         final api = completedUser();
         await pumpApp(tester, api, loggedIn: true);
@@ -39,9 +90,15 @@ void main() {
         expect(find.byKey(const Key('featured_movie_603')), findsOneWidget);
         expect(find.byKey(const Key('featured_movie_27205')), findsOneWidget);
         expect(find.byKey(const Key('featured_movie_157336')), findsOneWidget);
-        expect(find.byKey(const Key('featured_movie_155')), findsNothing);
+        expect(find.byKey(const Key('featured_movie_155')), findsOneWidget);
+        expect(find.byKey(const Key('featured_movie_335984')), findsNothing);
+        expect(_in('featured_section', 'Destacadas'), findsOneWidget);
+        // El subtítulo de la sección ya no existe (el encabezado de la lista de
+        // populares de abajo es otra sección y se conserva).
+        expect(_in('featured_section', 'Populares ahora'), findsNothing);
         expect(api.calls, isNot(contains('POST /api/v1/recommendations')));
-        expect(api.count('GET /api/v1/movies/popular'), 1);
+        // Destacadas y buscador de Inicio leen las populares una vez cada uno.
+        expect(api.count('GET /api/v1/movies/popular'), 2);
 
         await tester.ensureVisible(
           find.byKey(const Key('featured_movie_157336')),

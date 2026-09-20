@@ -77,7 +77,8 @@ func main() {
 	recommendationRepo := recommendations.NewRepository(pool)
 	recommendationQueue := recommendations.NewRedisQueue(rdb)
 	recommendationService := recommendations.NewService(
-		recommendationRepo, recommendationQueue, likeService, likes.MinFavoritesForRecommendation)
+		recommendationRepo, recommendationQueue, likeService, likes.MinFavoritesForRecommendation).
+		WithTranslations(recommendationRepo, recommendations.NewTranslationQueue(rdb))
 
 	// Las fotos de perfil viven en un volumen local (nunca en PostgreSQL).
 	avatarStore, err := profile.NewAvatarStore(avatarDir())
@@ -98,6 +99,7 @@ func main() {
 	mux.Handle("GET /api/v1/movies/search", requireAuth(movies.SearchHandler(moviesService)))
 	mux.Handle("GET /api/v1/movies/genres", requireAuth(movies.GenresHandler(moviesService)))
 	mux.Handle("GET /api/v1/movies/{id}", requireAuth(movies.DetailHandler(moviesService)))
+	mux.Handle("GET /api/v1/movies/{id}/poster", requireAuth(movies.PosterHandler(moviesService)))
 	mux.Handle("GET /api/v1/me", requireAuth(profile.MeHandler(profileService)))
 	mux.Handle("GET /api/v1/me/preferences", requireAuth(profile.GetPreferencesHandler(profileService)))
 	mux.Handle("PUT /api/v1/me/profile", requireAuth(profile.PutProfileHandler(profileService)))

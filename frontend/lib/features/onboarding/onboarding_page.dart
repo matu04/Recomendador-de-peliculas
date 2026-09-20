@@ -66,7 +66,8 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
+            // El paso de favoritas es más ancho: cuatro pósters por fila.
+            constraints: BoxConstraints(maxWidth: _step == 0 ? 720 : 960),
             child: _step == 0
                 ? GenresStep(
                     showExplore: !widget.editingPreferences,

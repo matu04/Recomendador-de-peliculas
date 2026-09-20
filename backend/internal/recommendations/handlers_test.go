@@ -15,6 +15,8 @@ import (
 )
 
 type fakeService struct {
+	localizeLanguage string
+
 	createResult Request
 	createErr    error
 	createParams RequestParams
@@ -64,6 +66,10 @@ func (f *fakeService) ListRequests(ctx context.Context, userID uuid.UUID) ([]Req
 	f.listUserID = userID
 	f.listCalls++
 	return f.listResult, f.listErr
+}
+
+func (f *fakeService) Localize(ctx context.Context, views []RequestView, language string) {
+	f.localizeLanguage = language
 }
 
 func authenticated(t *testing.T, handler http.HandlerFunc) (wrapped http.Handler, secret []byte, userID uuid.UUID) {
@@ -625,5 +631,27 @@ func TestCreateRequestHandler_InvalidParams_Maps400WithReason(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "ánimo no soportado") {
 		t.Fatalf("esperado 400 con el motivo, fue %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGetRequestHandler_LanguageParam_IsForwardedAndValidated(t *testing.T) {
+	svc := &fakeService{getResult: RequestView{Request: Request{Status: StatusCompleted}, Recommendation: &Recommendation{Title: "The Matrix", Language: "es", Reasoning: "Motivo."}}}
+	handler, secret, userID := authenticated(t, GetRequestHandler(svc))
+
+	do := func(query string) *httptest.ResponseRecorder {
+		id := uuid.NewString()
+		req := withBearer(httptest.NewRequest(http.MethodGet, "/api/v1/recommendations/"+id+query, nil), secret, userID)
+		req.SetPathValue("request_id", id)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := do("?language=en"); rec.Code != http.StatusOK || svc.localizeLanguage != "en" ||
+		!strings.Contains(rec.Body.String(), `"reasoning_language":"es"`) || !strings.Contains(rec.Body.String(), `"translation_status":"READY"`) {
+		t.Fatalf("respuesta inesperada: %d %s (idioma=%q)", rec.Code, rec.Body.String(), svc.localizeLanguage)
+	}
+	if rec := do("?language=fr"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("idioma inválido: se esperaba 400, fue %d", rec.Code)
 	}
 }

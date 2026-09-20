@@ -56,7 +56,9 @@ Implementado y verificado hasta el momento:
   registro, login, onboarding, Inicio (formulario de recomendación con
   estados, resultado con explicación y tres destacadas de TMDB), fichas de
   película con tráiler y Mi perfil (preferencias, favoritas, historial y
-  ajustes). Español e inglés, responsive. Ver **Frontend** más abajo.
+  ajustes). Español (idioma por defecto) e inglés, responsive; la elección se
+  guarda en el navegador o dispositivo y no se pisa al iniciar sesión. Los pósters
+  siempre son los originales en inglés. Ver **Frontend** más abajo.
 - Modo de pruebas con proveedores falsos de Groq y TMDB
   (`docker-compose.fake.yml`): recorre el flujo completo sin claves y sin
   consumir cuota. Ver **Tests**.
@@ -230,6 +232,24 @@ de YouTube, prefiriendo el oficial; si no hay ninguno utilizable `trailer` es
 `null` y la interfaz ofrece una alternativa. La clave se valida (solo
 alfanuméricos, `_` y `-`). `404` si TMDB no conoce el id, `400` si el id o el
 idioma son inválidos.
+
+El póster que se muestra en toda la interfaz (siempre el original en inglés,
+sin importar el idioma del usuario):
+
+```bash
+curl "http://localhost:8080/api/v1/movies/603/poster" \
+  -H "Authorization: Bearer <jwt>"
+```
+
+Devuelve `{"poster_path":"/..."}` (`""` si la película no tiene póster). El
+backend consulta `/movie/{id}/images?include_image_language=en,null` y elige el
+póster **en inglés** mejor valorado; si no hay, uno **sin texto** (sin idioma);
+y si tampoco, el póster principal de la película en TMDB. El resultado se
+cachea en memoria 24 horas por película (los errores no se cachean). Los
+títulos no se tocan: siguen el idioma elegido. El frontend resuelve el póster en
+un único lugar (`PosterImage`), por eso también se corrigen las películas
+guardadas antes con un póster en español; si la API no lo puede resolver, se usa
+el póster guardado para que la película no quede sin imagen.
 
 Respuestas de error:
 
@@ -622,7 +642,9 @@ clave se puede borrar sin pérdida.
     "tmdb_movie_id": 603,
     "title": "The Matrix",
     "poster_path": "/aOIuZAjPaRIE6CMzbazvcHuHXDc.jpg",
-    "reasoning": "..."
+    "reasoning": "...",
+    "reasoning_language": "es",
+    "translation_status": "READY"
   },
   "feedback": null
 }
@@ -632,6 +654,9 @@ clave se puede borrar sin pérdida.
   estado distinto de `COMPLETED`.
 - `feedback` también: `true` ("me interesa"), `false` ("no me interesa") o
   `null` (sin opinión, o sin recomendación).
+- `?language=es|en` (opcional) pide la explicación en ese idioma; sin él llega en
+  el que se generó (`locale` de la solicitud). Ver "Traducción de la
+  explicación". `400` si el idioma es inválido.
 - `poster_path` es relativo (como lo entrega TMDB) y puede ser `null`:
   el cliente debe anteponer la URL base de imágenes de TMDB.
 - `404 Not Found` si la solicitud no existe **o** pertenece a otro
@@ -695,6 +720,31 @@ recomendación se leen con **una sola consulta** (`LEFT JOIN`, sin N+1),
 así que siempre son coherentes entre sí; como `recommendations.request_id`
 es único, no hay duplicados, y la recomendación solo se une cuando la
 solicitud está `COMPLETED`.
+
+### Traducción de la explicación
+
+La explicación (`reasoning`) se guarda una sola vez, en el idioma de la solicitud.
+Al consultar con `?language=` (el `GET` individual y el historial) distinto de ese
+idioma, el backend devuelve la explicación traducida **sin regenerar la
+recomendación**: la película, sus ids, el feedback y el historial no cambian.
+
+- `reasoning_language` es el idioma de `reasoning`. `translation_status` es
+  `READY` (el texto ya está en el idioma pedido), `PENDING` (se está traduciendo:
+  `reasoning` viene **vacío**, nunca el texto en el otro idioma) o `FAILED` (no se
+  pudo traducir; se reintenta automáticamente pasados 2 minutos).
+- Cada traducción se **guarda** en `recommendation_translations` (una fila por
+  recomendación e idioma, migración `000007`, solo aditiva): volver a cambiar de
+  idioma la reutiliza, sin nuevas llamadas a Groq. Una traducción `PENDING` que no
+  avanza (por ejemplo, se perdió el mensaje de Redis) se vuelve a encolar pasados 5
+  minutos.
+- La traducción la hace el **worker**: la API registra el pedido y lo encola en
+  Redis (`recommendations:translations:pending`); el worker la procesa en una
+  goroutine propia que **comparte el Token Bucket** con las recomendaciones, con
+  reintentos limitados y exponential backoff (respeta `Retry-After`). A Groq solo se
+  le envía el texto a traducir, con salida JSON estricta; nunca elige películas.
+- En el historial, pedir otro idioma encola la traducción de las recomendaciones
+  que aún no la tienen (hasta las 50 del límite); el worker las procesa de a una
+  respetando el rate limiting y la interfaz consulta hasta que estén listas.
 
 ### Procesamiento de una solicitud
 
@@ -936,7 +986,7 @@ con TMDB ni con Groq, y no contiene claves.
   "Agregar favoritas" para buscar y sumar sin volver al onboarding, películas
   vistas con su puntuación editable, la colección **Me interesa** e historial de
   recomendaciones con su feedback (editable o retirable desde cada fila). Vistas
-  (5 por página) y Me interesa (7 por página) tienen **paginación numérica
+  (5 por página) y Me interesa (5 por página) tienen **paginación numérica
   independiente** (`1 2 3 … 20`, con anterior/siguiente y la página activa
   resaltada); los contadores muestran el total. Se pagina en el cliente porque
   la API ya entrega la colección completa y su tamaño por usuario es pequeño; el

@@ -39,6 +39,15 @@ type Recommendation struct {
 	Title       string
 	PosterPath  *string
 	Reasoning   string
+
+	// Los siguientes campos los completa el repositorio al leer, no el worker al
+	// crear. ID identifica la fila; Language es el idioma de Reasoning (al leer, el
+	// de la solicitud; tras Localize, el pedido). TranslationStatus es "" salvo que
+	// se haya pedido otro idioma y su traducción aún no esté lista (Reasoning queda
+	// vacío en ese caso: nunca se muestra texto en el idioma equivocado).
+	ID                uuid.UUID
+	Language          string
+	TranslationStatus TranslationStatus
 }
 
 // RequestView es lo que se expone al consultar una solicitud: la solicitud y,

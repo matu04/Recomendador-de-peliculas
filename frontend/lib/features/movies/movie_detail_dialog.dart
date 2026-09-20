@@ -9,6 +9,8 @@ import '../../core/widgets/toggle_action_button.dart';
 import '../../l10n/app_localizations.dart';
 import '../favorites/favorites_controller.dart';
 import '../interests/interest_toggle_button.dart';
+import '../recommendations/recommendation.dart';
+import '../recommendations/recommendation_reasoning.dart';
 import '../watched/watched_controls.dart';
 import 'movie.dart';
 import 'movie_detail.dart';
@@ -23,7 +25,7 @@ Future<void> showMovieDetailDialog(
   required int movieId,
   required String title,
   String? posterPath,
-  String? reasoning,
+  ReasoningSource? reasoning,
 }) {
   final view = MovieDetailView(
     movieId: movieId,
@@ -60,7 +62,7 @@ class MovieDetailView extends ConsumerWidget {
   final int movieId;
   final String title;
   final String? posterPath;
-  final String? reasoning;
+  final ReasoningSource? reasoning;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -151,7 +153,7 @@ class _Layout extends ConsumerWidget {
   final int movieId;
   final String title;
   final String? posterPath;
-  final String? reasoning;
+  final ReasoningSource? reasoning;
   final Widget body;
 
   /// Año, duración y géneros: van justo bajo el título, antes de la sinopsis.
@@ -190,7 +192,10 @@ class _Layout extends ConsumerWidget {
                   style: text.titleSmall?.copyWith(color: AppColors.accent),
                 ),
                 const SizedBox(height: AppSpacing.xs),
-                Text(reasoning!, key: const Key('detail_reasoning')),
+                RecommendationReasoning(
+                  source: reasoning!,
+                  textKey: const Key('detail_reasoning'),
+                ),
               ],
             ),
           ),
@@ -255,6 +260,7 @@ class _Layout extends ConsumerWidget {
         final poster = SizedBox(
           width: 240,
           child: PosterImage(
+            movieId: movieId,
             posterPath: posterPath,
             size: PosterSize.w500,
             elevated: true,

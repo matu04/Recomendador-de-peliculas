@@ -92,7 +92,8 @@ void main() {
 
       await tick(tester);
       expect(find.byKey(const Key('recommendation_result')), findsOneWidget);
-      expect(find.text('Blade Runner 2049'), findsOneWidget);
+      expect(find.byKey(const Key('result_title')), findsOneWidget);
+      expect(find.text('Blade Runner 2049'), findsWidgets);
       expect(
         find.text(FakeApi.recommendedMovie['reasoning']! as String),
         findsOneWidget,
@@ -210,7 +211,8 @@ void main() {
 
       await tick(tester);
       expect(find.byKey(const Key('recommendation_result')), findsOneWidget);
-      expect(find.text('Blade Runner 2049'), findsOneWidget);
+      expect(find.byKey(const Key('result_title')), findsOneWidget);
+      expect(find.text('Blade Runner 2049'), findsWidgets);
     },
   );
 
@@ -404,6 +406,9 @@ void main() {
       expect(tester.takeException(), isNull);
 
       await tick(tester);
+      // El resultado está sobre el buscador: se vuelve arriba para verlo.
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 3000));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('recommendation_result')), findsOneWidget);
       expect(tester.takeException(), isNull);
     },

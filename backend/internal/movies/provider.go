@@ -77,16 +77,20 @@ func newTMDBProvider(accessToken, baseURL string, client *http.Client) *TMDBProv
 	return &TMDBProvider{httpClient: client, baseURL: baseURL, accessToken: accessToken}
 }
 
-func (p *TMDBProvider) Popular(ctx context.Context, page int) (PagedResult, error) {
+// Popular devuelve las populares con los títulos en el idioma indicado (etiqueta
+// de TMDB, por ejemplo "es-ES").
+func (p *TMDBProvider) Popular(ctx context.Context, page int, tmdbLanguage string) (PagedResult, error) {
 	return p.get(ctx, "/movie/popular", url.Values{
-		"page": {strconv.Itoa(page)},
+		"page":     {strconv.Itoa(page)},
+		"language": {tmdbLanguage},
 	})
 }
 
-func (p *TMDBProvider) Search(ctx context.Context, query string, page int) (PagedResult, error) {
+func (p *TMDBProvider) Search(ctx context.Context, query string, page int, tmdbLanguage string) (PagedResult, error) {
 	return p.get(ctx, "/search/movie", url.Values{
-		"query": {query},
-		"page":  {strconv.Itoa(page)},
+		"query":    {query},
+		"page":     {strconv.Itoa(page)},
+		"language": {tmdbLanguage},
 	})
 }
 
@@ -137,13 +141,22 @@ func (p *TMDBProvider) get(ctx context.Context, path string, query url.Values) (
 	for _, r := range parsed.Results {
 		result.Results = append(result.Results, Movie{
 			ID:          r.ID,
-			Title:       r.Title,
+			Title:       titleOrOriginal(r.Title, r.OriginalTitle),
 			PosterPath:  r.PosterPath,
 			Overview:    r.Overview,
 			ReleaseDate: r.ReleaseDate,
 		})
 	}
 	return result, nil
+}
+
+// titleOrOriginal evita títulos vacíos: si TMDB no informa el título en el
+// idioma pedido, se usa el título original.
+func titleOrOriginal(title, original string) string {
+	if strings.TrimSpace(title) == "" {
+		return original
+	}
+	return title
 }
 
 // fetch hace la petición GET y decodifica la respuesta paginada de TMDB.
@@ -188,14 +201,15 @@ var youtubeKey = regexp.MustCompile(`^[A-Za-z0-9_-]{6,20}$`)
 // (append_to_response=videos).
 func (p *TMDBProvider) Detail(ctx context.Context, id int, tmdbLanguage string) (MovieDetail, error) {
 	var parsed struct {
-		ID          int     `json:"id"`
-		Title       string  `json:"title"`
-		Overview    string  `json:"overview"`
-		PosterPath  *string `json:"poster_path"`
-		ReleaseDate string  `json:"release_date"`
-		Runtime     *int    `json:"runtime"`
-		Genres      []Genre `json:"genres"`
-		Videos      struct {
+		ID            int     `json:"id"`
+		Title         string  `json:"title"`
+		OriginalTitle string  `json:"original_title"`
+		Overview      string  `json:"overview"`
+		PosterPath    *string `json:"poster_path"`
+		ReleaseDate   string  `json:"release_date"`
+		Runtime       *int    `json:"runtime"`
+		Genres        []Genre `json:"genres"`
+		Videos        struct {
 			Results []tmdbVideo `json:"results"`
 		} `json:"videos"`
 	}
@@ -210,7 +224,7 @@ func (p *TMDBProvider) Detail(ctx context.Context, id int, tmdbLanguage string) 
 
 	detail := MovieDetail{
 		ID:          parsed.ID,
-		Title:       parsed.Title,
+		Title:       titleOrOriginal(parsed.Title, parsed.OriginalTitle),
 		Overview:    parsed.Overview,
 		ReleaseDate: parsed.ReleaseDate,
 		Genres:      parsed.Genres,
@@ -226,6 +240,70 @@ func (p *TMDBProvider) Detail(ctx context.Context, id int, tmdbLanguage string) 
 		detail.Genres = []Genre{}
 	}
 	return detail, nil
+}
+
+// tmdbImage es un póster de /movie/{id}/images (solo lo que se lee). Language es
+// nil cuando el póster no tiene idioma (sin texto).
+type tmdbImage struct {
+	FilePath    string  `json:"file_path"`
+	Language    *string `json:"iso_639_1"`
+	VoteAverage float64 `json:"vote_average"`
+	VoteCount   int     `json:"vote_count"`
+}
+
+// Poster devuelve el póster que se muestra en todas las pantallas,
+// independientemente del idioma de la interfaz: el oficial en inglés; si no hay,
+// uno sin texto (sin idioma); y si tampoco, el póster principal de la película
+// en TMDB. Devuelve "" si la película no tiene ninguno.
+func (p *TMDBProvider) Poster(ctx context.Context, id int) (string, error) {
+	var images struct {
+		Posters []tmdbImage `json:"posters"`
+	}
+	query := url.Values{"include_image_language": {"en,null"}}
+	if err := p.getJSON(ctx, "/movie/"+strconv.Itoa(id)+"/images", query, &images); err != nil {
+		return "", err
+	}
+	if path := pickPoster(images.Posters); path != "" {
+		return path, nil
+	}
+
+	var detail struct {
+		PosterPath *string `json:"poster_path"`
+	}
+	if err := p.getJSON(ctx, "/movie/"+strconv.Itoa(id), url.Values{"language": {"en-US"}}, &detail); err != nil {
+		return "", err
+	}
+	if detail.PosterPath == nil {
+		return "", nil
+	}
+	return *detail.PosterPath, nil
+}
+
+// pickPoster elige entre los pósters en inglés y, si no hay, entre los sin
+// idioma; dentro de cada grupo, el mejor valorado por la comunidad de TMDB.
+func pickPoster(posters []tmdbImage) string {
+	best := func(match func(tmdbImage) bool) string {
+		var chosen *tmdbImage
+		for i := range posters {
+			candidate := &posters[i]
+			if candidate.FilePath == "" || !match(*candidate) {
+				continue
+			}
+			if chosen == nil ||
+				candidate.VoteAverage > chosen.VoteAverage ||
+				(candidate.VoteAverage == chosen.VoteAverage && candidate.VoteCount > chosen.VoteCount) {
+				chosen = candidate
+			}
+		}
+		if chosen == nil {
+			return ""
+		}
+		return chosen.FilePath
+	}
+	if path := best(func(i tmdbImage) bool { return i.Language != nil && *i.Language == "en" }); path != "" {
+		return path
+	}
+	return best(func(i tmdbImage) bool { return i.Language == nil })
 }
 
 // videoLanguages: videos en el idioma pedido, en inglés y sin idioma, para que

@@ -127,7 +127,7 @@ func (p *GroqProvider) Suggest(ctx context.Context, input SuggestionInput) (Sugg
 		return Suggestion{}, err
 	}
 
-	content, err := p.complete(ctx, system, user)
+	content, err := p.complete(ctx, system, user, jsonSchemaName, suggestionSchema)
 	if err != nil {
 		return Suggestion{}, p.sanitizeError(err)
 	}
@@ -218,8 +218,9 @@ type groqErrorBody struct {
 	} `json:"error"`
 }
 
-// complete hace la llamada HTTP y devuelve el content del primer choice.
-func (p *GroqProvider) complete(ctx context.Context, system, user string) (string, error) {
+// complete hace la llamada HTTP con el esquema estricto indicado y devuelve el
+// content del primer choice.
+func (p *GroqProvider) complete(ctx context.Context, system, user, schemaName string, schema json.RawMessage) (string, error) {
 	body, err := json.Marshal(groqRequest{
 		Model: p.model,
 		Messages: []groqMessage{
@@ -229,9 +230,9 @@ func (p *GroqProvider) complete(ctx context.Context, system, user string) (strin
 		ResponseFormat: groqResponseFormat{
 			Type: "json_schema",
 			JSONSchema: groqJSONSchema{
-				Name:   jsonSchemaName,
+				Name:   schemaName,
 				Strict: true,
-				Schema: suggestionSchema,
+				Schema: schema,
 			},
 		},
 		MaxCompletionTokens: maxCompletionTokens,

@@ -15,6 +15,7 @@ import '../favorites/favorites_controller.dart';
 import '../interests/interests_controller.dart';
 import '../movies/movie.dart';
 import '../movies/movie_detail_dialog.dart';
+import '../movies/localized_title.dart';
 import '../movies/movies_repository.dart';
 import '../preferences/preferences.dart';
 import '../preferences/preferences_repository.dart';
@@ -96,29 +97,45 @@ class _CountBadge extends StatelessWidget {
 }
 
 /// Fila de película con póster, título, información y una acción a la derecha.
-/// Se usa en vistas e historial, donde hay controles junto a cada película.
-class _MovieRow extends StatelessWidget {
+/// Se usa en vistas, "Me interesa" e historial. El título se muestra en el idioma
+/// de la interfaz; [savedTitle] es el guardado y sirve de respaldo. Tocar la fila
+/// abre la ficha, salvo que [movieId] sea nulo (una solicitud sin película).
+class _MovieRow extends ConsumerWidget {
   const _MovieRow({
     required this.rowKey,
+    required this.savedTitle,
     required this.posterPath,
-    required this.title,
     required this.details,
+    this.movieId,
+    this.reasoning,
     this.trailing,
-    this.onTap,
   });
 
   final Key rowKey;
+  final int? movieId;
+  final String savedTitle;
   final String? posterPath;
-  final String title;
+  final ReasoningSource? reasoning;
   final Widget details;
   final Widget? trailing;
-  final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final id = movieId;
+    final title = id == null
+        ? savedTitle
+        : localizedTitle(context, ref, movieId: id, savedTitle: savedTitle);
     return InkWell(
       key: rowKey,
-      onTap: onTap,
+      onTap: id == null
+          ? null
+          : () => showMovieDetailDialog(
+              context,
+              movieId: id,
+              title: title,
+              posterPath: posterPath,
+              reasoning: reasoning,
+            ),
       borderRadius: BorderRadius.circular(AppRadius.md),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
@@ -128,6 +145,7 @@ class _MovieRow extends StatelessWidget {
             SizedBox(
               width: 56,
               child: PosterImage(
+                movieId: id,
                 posterPath: posterPath,
                 size: PosterSize.w185,
                 radius: AppRadius.sm,
@@ -361,6 +379,12 @@ class FavoritesSection extends ConsumerWidget {
                     itemWidth: _itemWidth,
                     itemBuilder: (context, index) {
                       final f = items[index];
+                      final title = localizedTitle(
+                        context,
+                        ref,
+                        movieId: f.tmdbMovieId,
+                        savedTitle: f.title,
+                      );
                       return Stack(
                         children: [
                           InkWell(
@@ -369,13 +393,14 @@ class FavoritesSection extends ConsumerWidget {
                             onTap: () => showMovieDetailDialog(
                               context,
                               movieId: f.tmdbMovieId,
-                              title: f.title,
+                              title: title,
                               posterPath: f.posterPath,
                             ),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 PosterImage(
+                                  movieId: f.tmdbMovieId,
                                   posterPath: f.posterPath,
                                   size: PosterSize.w342,
                                   border: const BorderSide(
@@ -384,7 +409,7 @@ class FavoritesSection extends ConsumerWidget {
                                 ),
                                 const SizedBox(height: AppSpacing.sm),
                                 Text(
-                                  f.title,
+                                  title,
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: text.titleSmall,
@@ -438,7 +463,7 @@ class FavoritesSection extends ConsumerWidget {
 }
 
 /// Elementos por página de cada sección paginada.
-const watchedPageSize = 4;
+const watchedPageSize = 5;
 const interestsPageSize = 5;
 
 /// Orden estable de una colección: la más reciente primero según la fecha en que
@@ -516,15 +541,10 @@ class _WatchedSectionState extends ConsumerState<WatchedSection> {
                     if (index > 0) const Divider(),
                     _MovieRow(
                       rowKey: Key('profile_watched_${w.tmdbMovieId}'),
+                      movieId: w.tmdbMovieId,
+                      savedTitle: w.title,
                       posterPath: w.posterPath,
-                      title: w.title,
                       details: WatchedRatingRow(item: w),
-                      onTap: () => showMovieDetailDialog(
-                        context,
-                        movieId: w.tmdbMovieId,
-                        title: w.title,
-                        posterPath: w.posterPath,
-                      ),
                       trailing: IconButton(
                         key: Key('remove_watched_${w.tmdbMovieId}'),
                         tooltip: l10n.detailRemoveWatched,
@@ -614,15 +634,10 @@ class _InterestsSectionState extends ConsumerState<InterestsSection> {
                     if (index > 0) const Divider(),
                     _MovieRow(
                       rowKey: Key('profile_interest_${item.tmdbMovieId}'),
+                      movieId: item.tmdbMovieId,
+                      savedTitle: item.title,
                       posterPath: item.posterPath,
-                      title: item.title,
                       details: const SizedBox.shrink(),
-                      onTap: () => showMovieDetailDialog(
-                        context,
-                        movieId: item.tmdbMovieId,
-                        title: item.title,
-                        posterPath: item.posterPath,
-                      ),
                       trailing: IconButton(
                         key: Key('remove_interest_${item.tmdbMovieId}'),
                         tooltip: l10n.removeInterestTooltip,
@@ -726,8 +741,12 @@ class _HistoryTile extends StatelessWidget {
     final l10n = AppLocalizations.of(context);
     return _MovieRow(
       rowKey: Key('history_${item.requestId}'),
+      movieId: movie?.tmdbMovieId,
+      savedTitle: movie?.title ?? _statusText(l10n, item.status),
       posterPath: movie?.posterPath,
-      title: movie?.title ?? _statusText(l10n, item.status),
+      reasoning: movie == null
+          ? null
+          : ReasoningSource(requestId: item.requestId, movie: movie),
       details: Wrap(
         spacing: AppSpacing.sm,
         runSpacing: AppSpacing.xs,
@@ -743,15 +762,6 @@ class _HistoryTile extends StatelessWidget {
               requestId: item.requestId,
               feedback: item.feedback,
               compact: true,
-            ),
-      onTap: movie == null
-          ? null
-          : () => showMovieDetailDialog(
-              context,
-              movieId: movie.tmdbMovieId,
-              title: movie.title,
-              posterPath: movie.posterPath,
-              reasoning: movie.reasoning,
             ),
     );
   }
