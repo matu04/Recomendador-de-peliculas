@@ -1,83 +1,48 @@
-# Prueba Técnica de Instant
+# Movienight
 
-Sistema de recomendación de películas que permitirá registrarse, explorar
-películas, indicar likes y solicitar recomendaciones personalizadas procesadas
-de forma asíncrona.
+Sistema de recomendación de películas para la prueba técnica de Instant. El
+usuario se registra, completa un onboarding con sus gustos (géneros y al menos
+5 películas favoritas), explora el catálogo de TMDB y solicita recomendaciones
+personalizadas que se procesan de forma asíncrona con IA.
 
-Monorepo con backend Go modular (API y worker) y frontend Flutter para
-Web/iOS/Android. La arquitectura prevé PostgreSQL como fuente de verdad,
-Redis como cola de trabajo, TMDB como catálogo y Groq para generar recomendaciones.
+Monorepo con backend Go modular (API y worker) y frontend Flutter (compilado y
+desplegado como Web). PostgreSQL es la fuente de verdad, Redis la cola de
+trabajo, TMDB el catálogo y Groq genera las recomendaciones.
 
-## Estado actual
+Documentación de entrega en [docs/](docs/):
 
-Implementado y verificado hasta el momento:
+- [DOCUMENTACION_TECNICA.md](docs/DOCUMENTACION_TECNICA.md): arquitectura
+  (con diagrama), tecnologías, endpoints, flujo de recomendaciones y ejecución.
+- [DEVELOPMENT_TOOLS.md](docs/DEVELOPMENT_TOOLS.md): herramientas de
+  desarrollo e IA.
+- [entrega-md/](docs/entrega-md/README.md): archivos Markdown de instrucciones.
 
-- API Go mínima (`net/http`) con el endpoint `GET /health`, conectada
-  realmente a PostgreSQL (pgx/v5) y Redis (go-redis/v9).
-- Infraestructura local con Docker Compose: PostgreSQL, Redis y la API,
-  con healthchecks y volúmenes persistentes para PostgreSQL y las fotos de perfil.
-- Esquema inicial de PostgreSQL (`users`, `movie_likes`,
-  `recommendation_requests`, `recommendations`, `recommendation_feedback`,
-  `movie_watches` y `movie_interests`)
-  gestionado con migraciones versionadas (`golang-migrate`), aplicadas
-  automáticamente al levantar el entorno.
-- Autenticación inicial: registro y login con username/password
-  (contraseña hasheada con Argon2id), emisión de JWT y middleware que
-  protege rutas mediante el token.
-- Catálogo de películas: `GET /api/v1/movies/popular` y
-  `GET /api/v1/movies/search?q=...`, protegidos con JWT, que consultan
-  TMDB desde el backend (nunca desde el frontend) usando el API Read
-  Access Token como Bearer token. No se persiste el catálogo de TMDB.
-- Likes: `PUT/DELETE /api/v1/likes/{tmdb_movie_id}` y `GET /api/v1/likes`,
-  protegidos con JWT. El usuario nunca envía su propio `user_id`: sale
-  siempre del token. Se persiste únicamente un snapshot mínimo de la
-  película (`title`, `poster_path`), sin acoplar `likes` al módulo
-  `movies` ni volver a consultar TMDB al dar like.
-- Recomendaciones asíncronas: un worker Go separado (`cmd/worker`, mismo
-  binario base que la API vía Docker multi-stage) consume solicitudes
-  desde Redis, pide una película a Groq según los likes del usuario, la
-  identifica en TMDB y guarda la recomendación en PostgreSQL, con
-  reintentos, rate limiting y recuperación ante caídas.
-  `POST /api/v1/recommendations` y
-  `GET /api/v1/recommendations/{request_id}` están protegidos con JWT y
-  aislados por usuario. Ver la sección **Recomendaciones** más abajo.
+## Funcionalidades
 
-- Perfil propio y onboarding: `GET /api/v1/me` y
-  `GET/PUT /api/v1/me/preferences` (géneros preferidos, géneros a evitar y
-  descripción opcional de gustos), más `GET /api/v1/movies/genres`. Se exige
-  un mínimo de 5 películas favoritas para solicitar una recomendación. Ver
-  **Perfil y preferencias** más abajo.
-- Recomendaciones personalizadas: `POST /api/v1/recommendations` admite
-  parámetros opcionales (ánimo, duración, nota e idioma) que se persisten y,
-  junto con las preferencias y las favoritas, llegan al prompt de Groq. Ver
-  **Recomendaciones** más abajo. `GET /api/v1/movies/{id}` devuelve la ficha
-  de una película con su tráiler.
-- Frontend Flutter Web (`frontend/`) con estética cinematográfica oscura:
-  registro, login, onboarding, Inicio (formulario de recomendación con
-  estados, resultado con explicación, "Repetir criterios" y "Nueva
-  recomendación", y destacadas de TMDB), fichas de
-  película con tráiler y Mi perfil (preferencias, favoritas, historial y
-  ajustes). Español (idioma por defecto) e inglés, responsive; la elección se
-  guarda en el navegador o dispositivo y no se pisa al iniciar sesión. Los pósters
-  siempre son los originales en inglés. Ver **Frontend** más abajo.
-- Modo de pruebas con proveedores falsos de Groq y TMDB
-  (`docker-compose.fake.yml`): recorre el flujo completo sin claves y sin
-  consumir cuota. Ver **Tests**.
+- **Autenticación:** registro y login con username/password (Argon2id) y JWT con
+  expiración. El `user_id` sale siempre del token.
+- **Catálogo (TMDB):** populares, búsqueda, géneros y ficha con tráiler,
+  consultados siempre desde el backend. Los pósters se sirven a través de nginx,
+  con caché. No se replica el catálogo: solo se guarda un snapshot mínimo
+  (`tmdb_movie_id`, `title`, `poster_path`).
+- **Colecciones propias:** favoritas (likes), vistas con puntuación de 1 a 5 y
+  "Me interesa".
+- **Perfil:** nombre visible, foto de perfil (volumen local) y preferencias de
+  géneros y gustos. Onboarding con mínimo de 5 favoritas para recomendar.
+- **Recomendaciones asíncronas:** `POST /api/v1/recommendations` responde
+  `202 Accepted`; un worker las procesa (Redis → rate limiter → Groq → TMDB →
+  PostgreSQL) con reintentos, backoff exponencial, respeto de `Retry-After` y
+  recuperación al reiniciar. La interfaz consulta el estado por polling. Admite
+  ánimo, duración y nota opcionales, historial paginado, "Repetir criterios",
+  feedback "me interesa / no me interesa" y traducción de la explicación (es/en).
+- **Frontend Flutter Web:** Riverpod, go_router, español (por defecto) e inglés,
+  responsive. Solo habla con la API propia: nunca con TMDB ni Groq, y no contiene
+  claves.
+- **Pruebas sin cuota:** proveedores falsos de Groq y TMDB
+  (`docker-compose.fake.yml`) para recorrer el flujo completo sin claves reales.
 
-- Películas vistas, puntuaciones de 1 a 5 y feedback "me interesa / no me
-  interesa" sobre las recomendaciones. Excluyen películas de futuras
-  recomendaciones y alimentan el prompt. Ver **Películas vistas y
-  puntuaciones** y **Feedback sobre una recomendación** más abajo.
-
-- "Me interesa": colección propia de películas que el usuario quiere ver,
-  distinta de favoritas y vistas, que se marca desde la ficha o desde el feedback
-  de una recomendación. Ver **Me interesa** más abajo.
-
-- Identidad visible: nombre visible editable (independiente del username de
-  login) y foto de perfil opcional, guardada en un volumen local. Ver **Nombre
-  visible y foto de perfil** más abajo.
-
-Por ahora no se puede cambiar la contraseña ni hay perfiles públicos ni
+Detalle de cada área en las secciones siguientes. Por ahora no se puede cambiar
+la contraseña, y no hay OAuth, refresh tokens, roles, perfiles públicos ni
 funciones sociales.
 
 ## Requisitos

@@ -1,8 +1,10 @@
-# Prueba Técnica Instant
+# Movienight — Prueba Técnica Instant
 
 ## Objetivo
 
-Sistema de recomendación de películas para la prueba técnica de Instant.
+Sistema de recomendación de películas (Movienight) para la prueba técnica de
+Instant. El flujo obligatorio y las funcionalidades descritas abajo están
+implementados; el trabajo actual es mantenimiento y documentación.
 
 Flujo obligatorio:
 
@@ -45,39 +47,34 @@ Si aparece un problema que justifique cambiar una decisión arquitectónica:
 
 ## Estructura base
 
-PruebaInstant/
+RecomendadorDePeliculas/
 ├── backend/
-│   ├── cmd/
-│   │   ├── api/
-│   │   └── worker/
-│   ├── internal/
-│   │   ├── auth/
-│   │   ├── users/
-│   │   ├── movies/
-│   │   ├── likes/
-│   │   └── recommendations/
+│   ├── cmd/            (api, worker, fakeproviders)
+│   ├── internal/       (un paquete por módulo)
 │   └── migrations/
-├── frontend/
+├── frontend/           (Flutter, features en lib/features)
+├── docs/               (documentación de entrega y diagrama)
 ├── docker-compose.yml
+├── docker-compose.fake.yml   (solo pruebas, proveedores falsos)
 ├── .env.example
 ├── .gitignore
 ├── README.md
 └── CLAUDE.md
-
-Crear esta estructura base desde el inicio.
 
 No crear subcapas, interfaces o abstracciones adicionales hasta que una
 necesidad concreta las justifique.
 
 ## Backend
 
-Los módulos principales son:
+Los módulos (`backend/internal`) son:
 
-- auth
-- users
-- movies
-- likes
-- recommendations
+- auth y users: registro, login, JWT y Argon2id;
+- movies: catálogo TMDB (populares, búsqueda, géneros, ficha, póster);
+- likes, watched (con puntuación 1–5) e interests ("Me interesa");
+- profile: nombre visible, foto de perfil, preferencias y onboarding;
+- recommendations: solicitudes, cola Redis, worker, Groq, traducciones y feedback.
+
+`cmd/fakeproviders` imita Groq y TMDB y solo se usa en pruebas.
 
 Responsabilidades conceptuales:
 
@@ -95,11 +92,10 @@ Evitar interfaces ceremoniales y sobrearquitectura.
 
 PostgreSQL almacena:
 
-- users;
-- movie_likes;
-- recommendation_requests;
-- recommendations;
-- recommendation_feedback.
+- users y user_preferences;
+- movie_likes, movie_watches y movie_interests;
+- recommendation_requests, recommendations, recommendation_feedback y
+  recommendation_translations.
 
 Estados de recommendation_requests:
 
@@ -134,9 +130,12 @@ API → PostgreSQL → Redis → worker → rate limiter → Groq → PostgreSQL
 
 Crear una recomendación responde 202 Accepted con request_id.
 
-Inicialmente usar un solo worker.
+Un solo worker (invariante del diseño: la recuperación al arrancar y el
+reencolado dependen de ello). Las traducciones de explicaciones las procesa el
+mismo worker y comparten el rate limiter.
 
-Rate limiting mediante Token Bucket configurable por variables de entorno.
+Rate limiting mediante Token Bucket local (`GROQ_RATE_PER_MINUTE`, ráfaga 1);
+reintentos máximos con `RECOMMENDATION_MAX_ATTEMPTS`.
 
 Ante errores temporales usar reintentos limitados con exponential backoff.
 Ante 429 respetar Retry-After.
@@ -155,13 +154,9 @@ No implementar inicialmente OAuth, refresh tokens ni roles.
 
 ## Docker
 
-Docker Compose debe terminar levantando:
-
-- frontend Web;
-- API;
-- worker;
-- PostgreSQL;
-- Redis.
+Docker Compose levanta: frontend Web (nginx, que también reenvía `/api/` y
+cachea pósters), API, worker, PostgreSQL, Redis y `migrate` (un solo uso).
+`docker-compose.fake.yml` se superpone para pruebas sin claves reales.
 
 Usar healthchecks cuando corresponda y migraciones automáticas.
 
@@ -210,13 +205,7 @@ contenido va en el informe de cierre de tarea, no en la documentación
 permanente del proyecto.
 
 Al finalizar cada tarea, además del resumen de cierre, explicar lo
-implementado asumiendo conocimientos iniciales de las tecnologías usadas:
-
-1. visión simple: qué se construyó y para qué sirve, en términos no técnicos;
-2. conceptos técnicos relevantes: por qué se tomaron las decisiones de
-   implementación, qué alternativas existían y sus trade-offs;
-3. puntos importantes para una entrevista técnica: qué debería poder
-   explicar y defender el desarrollador sobre este código específico.
+implementado.
 
 No explicar línea por línea lo obvio; priorizar profundidad en las
 decisiones no evidentes. 
@@ -228,17 +217,8 @@ Todo contenido destinado principalmente a personas debe escribirse en español:
 - documentación;
 - README;
 - CLAUDE.md;
-- prompts;
 - comentarios explicativos del código;
-- Git;
-- mensajes de commit;
-- branches;
-- Issues;
-- Pull Requests;
-- documentación de GitHub;
 - interfaz inicial.
-
-Todo Git/GitHub creado por el proyecto debe estar en español.
 
 Los comentarios de código deben estar en español, pero solo cuando aporten
 información no evidente. Priorizar clean code sobre comentarios redundantes.

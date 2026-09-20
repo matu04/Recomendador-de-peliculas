@@ -1,0 +1,377 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Movienight: arquitectura implementada",
+    "output": "architecture-diagram.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/matu04/Recomendador-de-peliculas",
+      "revision": "d7f78c02f20f472a9bd63d7d0095817fdff88a66"
+    }
+  },
+  "components": [
+    {
+      "id": "users",
+      "type": "external",
+      "label": "Usuario",
+      "sublabel": "navegador web",
+      "pos": [
+        30,
+        200
+      ],
+      "size": [
+        100,
+        64
+      ]
+    },
+    {
+      "id": "flutter",
+      "type": "frontend",
+      "label": "Flutter Web",
+      "sublabel": "SPA en el navegador",
+      "tag": "polling cada 2 s",
+      "pos": [
+        200,
+        200
+      ],
+      "size": [
+        130,
+        64
+      ],
+      "sources": [
+        {
+          "path": "frontend/lib/features/recommendations/recommendation_controller.dart",
+          "label": "polling"
+        }
+      ]
+    },
+    {
+      "id": "nginx",
+      "type": "cloud",
+      "label": "Nginx",
+      "sublabel": "contenedor frontend",
+      "tag": "estáticos + proxy",
+      "pos": [
+        400,
+        200
+      ],
+      "size": [
+        120,
+        64
+      ],
+      "sources": [
+        {
+          "path": "frontend/nginx.conf",
+          "label": "rutas /api y /img"
+        },
+        {
+          "path": "frontend/nginx-images.conf",
+          "label": "proxy de pósters"
+        }
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "API Go",
+      "sublabel": "monolito modular :8080",
+      "tag": "JWT + Argon2id",
+      "pos": [
+        590,
+        200
+      ],
+      "size": [
+        150,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/cmd/api/main.go",
+          "label": "rutas y módulos"
+        }
+      ]
+    },
+    {
+      "id": "redis",
+      "type": "messagebus",
+      "label": "Redis",
+      "sublabel": "cola de trabajos",
+      "pos": [
+        810,
+        200
+      ],
+      "size": [
+        110,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/internal/recommendations/queue.go",
+          "label": "cola"
+        },
+        {
+          "path": "backend/internal/recommendations/translation_queue.go",
+          "label": "cola de traducciones"
+        }
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "Worker Go",
+      "sublabel": "una instancia",
+      "tag": "Token Bucket 10/min",
+      "pos": [
+        990,
+        200
+      ],
+      "size": [
+        140,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/cmd/worker/main.go",
+          "label": "arranque"
+        },
+        {
+          "path": "backend/internal/recommendations/processor.go",
+          "label": "procesamiento"
+        },
+        {
+          "path": "backend/internal/recommendations/ratelimiter.go",
+          "label": "Token Bucket"
+        }
+      ]
+    },
+    {
+      "id": "groq",
+      "type": "external",
+      "label": "Groq",
+      "sublabel": "LLM (inferencia)",
+      "pos": [
+        1200,
+        200
+      ],
+      "size": [
+        100,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/internal/recommendations/groq_provider.go",
+          "label": "cliente"
+        }
+      ]
+    },
+    {
+      "id": "cdn",
+      "type": "external",
+      "label": "TMDB imágenes",
+      "sublabel": "image.tmdb.org",
+      "pos": [
+        385,
+        40
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "tmdb",
+      "type": "external",
+      "label": "TMDB API",
+      "sublabel": "catálogo y metadatos",
+      "pos": [
+        790,
+        40
+      ],
+      "size": [
+        150,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/internal/movies/provider.go",
+          "label": "cliente"
+        }
+      ]
+    },
+    {
+      "id": "avatars",
+      "type": "database",
+      "label": "Volumen avatars_data",
+      "sublabel": "fotos de perfil",
+      "pos": [
+        385,
+        360
+      ],
+      "size": [
+        150,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/internal/profile/avatar_store.go",
+          "label": "almacén"
+        }
+      ]
+    },
+    {
+      "id": "postgres",
+      "type": "database",
+      "label": "PostgreSQL",
+      "sublabel": "fuente de verdad",
+      "pos": [
+        790,
+        360
+      ],
+      "size": [
+        150,
+        64
+      ],
+      "sources": [
+        {
+          "path": "backend/migrations/000001_initial_schema.up.sql",
+          "label": "esquema inicial"
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Docker Compose",
+      "wraps": [
+        "nginx",
+        "api",
+        "redis",
+        "worker",
+        "avatars",
+        "postgres"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "user-uses-app",
+      "from": "users",
+      "to": "flutter"
+    },
+    {
+      "id": "flutter-to-nginx",
+      "from": "flutter",
+      "to": "nginx",
+      "label": "HTTP(S)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "nginx-to-api",
+      "from": "nginx",
+      "to": "api",
+      "label": "/api",
+      "variant": "emphasis"
+    },
+    {
+      "id": "nginx-to-cdn",
+      "from": "nginx",
+      "to": "cdn",
+      "label": "/img (caché)",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "labelDy": -24
+    },
+    {
+      "id": "api-to-postgres",
+      "from": "api",
+      "to": "postgres",
+      "label": "SQL",
+      "fromSide": "bottom",
+      "toSide": "left"
+    },
+    {
+      "id": "api-to-redis",
+      "from": "api",
+      "to": "redis",
+      "label": "encola",
+      "variant": "emphasis"
+    },
+    {
+      "id": "redis-to-worker",
+      "from": "redis",
+      "to": "worker",
+      "label": "consume",
+      "variant": "emphasis"
+    },
+    {
+      "id": "worker-to-groq",
+      "from": "worker",
+      "to": "groq",
+      "label": "rate limit",
+      "variant": "security"
+    },
+    {
+      "id": "worker-to-tmdb",
+      "from": "worker",
+      "to": "tmdb",
+      "label": "resuelve película",
+      "fromSide": "top",
+      "toSide": "right"
+    },
+    {
+      "id": "worker-to-postgres",
+      "from": "worker",
+      "to": "postgres",
+      "label": "persiste",
+      "fromSide": "bottom",
+      "toSide": "right"
+    },
+    {
+      "id": "api-to-tmdb",
+      "from": "api",
+      "to": "tmdb",
+      "label": "catálogo",
+      "fromSide": "top",
+      "toSide": "left"
+    },
+    {
+      "id": "api-to-avatars",
+      "from": "api",
+      "to": "avatars",
+      "label": "fotos",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "right"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "orange",
+      "title": "Recomendación asíncrona",
+      "items": [
+        "La API guarda la solicitud en PostgreSQL y la encola en Redis",
+        "El worker la consume, pide la sugerencia a Groq y la resuelve con TMDB",
+        "El resultado se guarda en PostgreSQL y Flutter lo recupera por polling a la API"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Rate limiting de Groq",
+      "items": [
+        "Token Bucket en memoria, solo en el worker",
+        "10 llamadas por minuto (GROQ_RATE_PER_MINUTE) y ráfaga de 1"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "Alcance",
+      "items": [
+        "Docker Compose también corre migrate, un contenedor de un solo uso",
+        "Una instancia de API y un único worker"
+      ]
+    }
+  ]
+}
