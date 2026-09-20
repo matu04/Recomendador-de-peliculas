@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/brand_logo.dart';
 import '../../l10n/app_localizations.dart';
 import '../me/me_controller.dart';
 import 'favorites_step.dart';
@@ -45,13 +47,21 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
               ? l10n.editPreferencesTitle
               : l10n.onboardingTitle,
         ),
+        leadingWidth: 72,
         leading: widget.editingPreferences
             ? IconButton(
                 key: const Key('close_edit_button'),
                 icon: const Icon(Icons.close),
                 onPressed: () => context.go('/profile'),
               )
-            : null,
+            : const Padding(
+                padding: EdgeInsets.only(left: AppSpacing.lg),
+                child: BrandLogo.isotipo(height: AppBrandSizes.isotipoHeader),
+              ),
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(),
+        ),
       ),
       body: SafeArea(
         child: Center(

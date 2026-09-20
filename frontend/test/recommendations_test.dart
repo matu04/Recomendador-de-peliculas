@@ -64,23 +64,29 @@ void main() {
       await pumpApp(tester, api, loggedIn: true);
 
       await request(tester);
-      expect(find.byKey(const Key('status_pill_pending')), findsOneWidget);
+      // Mientras se procesa: indicador giratorio y un mensaje breve; nada de barra
+      // de progreso (no hay avance real) ni etiquetas técnicas de estado.
+      expect(find.byKey(const Key('progress_spinner')), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.byKey(const Key('status_pill_pending')), findsNothing);
       expect(
-        find.text('Tu solicitud está en la cola. En unos segundos empezamos.'),
+        find.text('Estamos buscando una película para ti…'),
         findsOneWidget,
       );
 
       await tick(tester);
-      expect(find.byKey(const Key('status_pill_processing')), findsOneWidget);
+      expect(find.byKey(const Key('progress_spinner')), findsOneWidget);
       expect(
         find.text('Estamos buscando la película ideal para ti…'),
         findsOneWidget,
       );
 
       await tick(tester);
-      expect(find.byKey(const Key('status_pill_retrying')), findsOneWidget);
+      expect(find.byKey(const Key('progress_spinner')), findsOneWidget);
       expect(
-        find.textContaining('lo estamos reintentando (intento 2)'),
+        find.text(
+          'Esto está tardando un poco más de lo previsto. Seguimos buscando tu película…',
+        ),
         findsOneWidget,
       );
 
@@ -91,7 +97,10 @@ void main() {
         find.text(FakeApi.recommendedMovie['reasoning']! as String),
         findsOneWidget,
       );
-      expect(find.byKey(const Key('status_pill_completed')), findsOneWidget);
+      // Sin etiqueta de "completada": se muestra la película y su contenido.
+      expect(find.byKey(const Key('status_pill_completed')), findsNothing);
+      expect(find.text('Completada'), findsNothing);
+      expect(find.byKey(const Key('progress_spinner')), findsNothing);
       expect(api.count('GET /api/v1/recommendations/req-1'), 3);
 
       // Terminó: ya no se consulta más.
@@ -104,7 +113,7 @@ void main() {
     final api = completedUser();
     await pumpApp(tester, api, loggedIn: true);
 
-    await tester.tap(find.byKey(const Key('mood_chip_tense')));
+    await tester.tap(find.byKey(const Key('mood_chip_thrill')));
     await tester.tap(find.text('Corta'));
     await tester.enterText(
       find.byKey(const Key('reco_note_field')),
@@ -115,7 +124,7 @@ void main() {
 
     expect(api.bodies['POST /api/v1/recommendations'], {
       'locale': 'es',
-      'mood': 'tense',
+      'mood': 'thrill',
       'duration': 'short',
       'note': 'sin violencia',
     });
@@ -148,9 +157,9 @@ void main() {
     final api = completedUser();
     await pumpApp(tester, api, loggedIn: true);
 
-    await tester.tap(find.byKey(const Key('mood_chip_fun')));
+    await tester.tap(find.byKey(const Key('mood_chip_happy')));
     await tester.pump();
-    await tester.tap(find.byKey(const Key('mood_chip_fun')));
+    await tester.tap(find.byKey(const Key('mood_chip_happy')));
     await tester.tap(find.text('Larga'));
     await tester.pump();
     await tester.tap(find.text('Larga'));

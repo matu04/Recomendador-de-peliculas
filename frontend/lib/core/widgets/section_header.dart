@@ -27,7 +27,7 @@ class SectionHeader extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: text.titleLarge),
+                Text(title, style: text.headlineSmall),
                 if (subtitle != null) Text(subtitle!, style: text.bodySmall),
               ],
             ),

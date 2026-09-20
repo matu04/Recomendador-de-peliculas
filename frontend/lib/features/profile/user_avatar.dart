@@ -18,13 +18,14 @@ class UserAvatar extends ConsumerWidget {
     final initial = name.isEmpty ? '?' : name.characters.first.toUpperCase();
     return CircleAvatar(
       radius: radius,
-      backgroundColor: AppColors.primaryStrong.withValues(alpha: 0.35),
+      backgroundColor: AppColors.accent.withValues(alpha: 0.22),
       backgroundImage: bytes == null ? null : MemoryImage(bytes),
       child: bytes == null
           ? Text(
               initial,
               style: TextStyle(
                 fontSize: radius * 0.8,
+                fontWeight: FontWeight.w700,
                 color: AppColors.textPrimary,
               ),
             )

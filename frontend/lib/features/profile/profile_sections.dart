@@ -5,10 +5,14 @@ import 'package:intl/intl.dart';
 
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/inline_message.dart';
 import '../../core/widgets/poster_image.dart';
+import '../../core/widgets/pagination_bar.dart';
+import '../../core/widgets/poster_carousel.dart';
 import '../../core/widgets/section_header.dart';
 import '../../l10n/app_localizations.dart';
 import '../favorites/favorites_controller.dart';
+import '../interests/interests_controller.dart';
 import '../movies/movie.dart';
 import '../movies/movie_detail_dialog.dart';
 import '../movies/movies_repository.dart';
@@ -19,6 +23,7 @@ import '../recommendations/recommendation.dart';
 import '../recommendations/recommendations_repository.dart';
 import '../recommendations/status_pill.dart';
 import '../watched/watched_controller.dart';
+import 'add_favorites_dialog.dart';
 import '../watched/watched_controls.dart';
 
 /// Mensaje de sección que no pudo cargarse, con reintento.
@@ -36,11 +41,118 @@ class _SectionError extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Expanded(child: Text(message, key: errorKey)),
+        InlineMessage(message, key: errorKey),
+        const SizedBox(height: AppSpacing.sm),
         TextButton(onPressed: onRetry, child: Text(l10n.retryButton)),
       ],
+    );
+  }
+}
+
+/// Estado vacío de una sección: texto sobrio, sin decoración.
+class _EmptyText extends StatelessWidget {
+  const _EmptyText(this.message, {super.key});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      message,
+      style: Theme.of(context).textTheme.bodyMedium
+          ?.copyWith(color: AppColors.textSecondary),
+    );
+  }
+}
+
+/// Cantidad de elementos de una sección, junto a su título.
+class _CountBadge extends StatelessWidget {
+  const _CountBadge(this.count);
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.xs,
+      ),
+      decoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Text(
+        '$count',
+        style: Theme.of(context).textTheme.labelLarge
+            ?.copyWith(color: AppColors.textSecondary),
+      ),
+    );
+  }
+}
+
+/// Fila de película con póster, título, información y una acción a la derecha.
+/// Se usa en vistas e historial, donde hay controles junto a cada película.
+class _MovieRow extends StatelessWidget {
+  const _MovieRow({
+    required this.rowKey,
+    required this.posterPath,
+    required this.title,
+    required this.details,
+    this.trailing,
+    this.onTap,
+  });
+
+  final Key rowKey;
+  final String? posterPath;
+  final String title;
+  final Widget details;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      key: rowKey,
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 56,
+              child: PosterImage(
+                posterPath: posterPath,
+                size: PosterSize.w185,
+                radius: AppRadius.sm,
+              ),
+            ),
+            const SizedBox(width: AppSpacing.lg),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: AppSpacing.xs),
+                  details,
+                ],
+              ),
+            ),
+            ?trailing,
+          ],
+        ),
+      ),
     );
   }
 }
@@ -114,17 +226,17 @@ class _PreferencesBody extends StatelessWidget {
     final description = prefs.tasteDescription.trim();
 
     if (liked.isEmpty && avoided.isEmpty && description.isEmpty) {
-      return Text(
+      return _EmptyText(
         l10n.profileNoPreferences,
         key: const Key('no_preferences'),
-        style: text.bodyMedium?.copyWith(color: AppColors.textSecondary),
       );
     }
 
-    Widget group(String title, List<String> items) => items.isEmpty
+    Widget group(String title, List<String> items, {required bool avoid}) =>
+        items.isEmpty
         ? const SizedBox.shrink()
         : Padding(
-            padding: const EdgeInsets.only(bottom: AppSpacing.md),
+            padding: const EdgeInsets.only(bottom: AppSpacing.lg),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -133,7 +245,9 @@ class _PreferencesBody extends StatelessWidget {
                 Wrap(
                   spacing: AppSpacing.sm,
                   runSpacing: AppSpacing.sm,
-                  children: [for (final n in items) Chip(label: Text(n))],
+                  children: [
+                    for (final n in items) _GenreTag(name: n, avoid: avoid),
+                  ],
                 ),
               ],
             ),
@@ -142,33 +256,95 @@ class _PreferencesBody extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        group(l10n.profilePreferredGenres, liked),
-        group(l10n.profileAvoidedGenres, avoided),
+        group(l10n.profilePreferredGenres, liked, avoid: false),
+        group(l10n.profileAvoidedGenres, avoided, avoid: true),
         if (description.isNotEmpty) ...[
           Text(l10n.profileDescriptionTitle, style: text.titleSmall),
           const SizedBox(height: AppSpacing.xs),
-          Text(description, key: const Key('profile_description')),
+          Text(
+            description,
+            key: const Key('profile_description'),
+            style: text.bodyLarge?.copyWith(color: AppColors.textSecondary),
+          ),
         ],
       ],
     );
   }
 }
 
-/// Películas favoritas, con la posibilidad de quitarlas y abrir su ficha.
+/// Género en el perfil: naranja los que gustan, naranja tostado con icono de
+/// prohibido los que se evitan (misma lógica visual que en el onboarding).
+class _GenreTag extends StatelessWidget {
+  const _GenreTag({required this.name, required this.avoid});
+
+  final String name;
+  final bool avoid;
+
+  @override
+  Widget build(BuildContext context) {
+    final tone = avoid ? AppColors.accentDeep : AppColors.accent;
+    return Chip(
+      label: Text(name),
+      avatar: avoid
+          ? const Icon(Icons.block_rounded, size: 16, color: AppColors.cream)
+          : null,
+      color: WidgetStatePropertyAll(
+        tone.withValues(alpha: avoid ? 0.28 : 0.16),
+      ),
+      side: BorderSide(color: tone.withValues(alpha: 0.8)),
+    );
+  }
+}
+
+/// Películas favoritas en un carrusel horizontal de pósters: tocar abre la ficha,
+/// el corazón de la esquina la quita y "Agregar favoritas" abre la búsqueda. No
+/// hay tope de favoritas: la colección puede crecer todo lo que el usuario quiera.
 class FavoritesSection extends ConsumerWidget {
   const FavoritesSection({super.key});
+
+  static const _itemWidth = 132.0;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
+    final text = Theme.of(context).textTheme;
     final favorites = ref.watch(favoritesControllerProvider);
+    final narrow = MediaQuery.sizeOf(context).width < 520;
 
     return AppCard(
       key: const Key('profile_favorites'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SectionHeader(title: l10n.profileFavoritesTitle),
+          SectionHeader(
+            title: l10n.profileFavoritesTitle,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (favorites.hasValue) ...[
+                  _CountBadge(favorites.requireValue.length),
+                  const SizedBox(width: AppSpacing.sm),
+                ],
+                if (narrow)
+                  IconButton.outlined(
+                    key: const Key('add_favorites_button'),
+                    tooltip: l10n.profileAddFavorites,
+                    icon: const Icon(Icons.add_rounded),
+                    onPressed: () => showAddFavoritesDialog(context),
+                  )
+                else
+                  OutlinedButton.icon(
+                    key: const Key('add_favorites_button'),
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: Text(l10n.profileAddFavorites),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 40),
+                    ),
+                    onPressed: () => showAddFavoritesDialog(context),
+                  ),
+              ],
+            ),
+          ),
           favorites.when(
             loading: () => const LinearProgressIndicator(),
             error: (_, _) => _SectionError(
@@ -176,56 +352,83 @@ class FavoritesSection extends ConsumerWidget {
               onRetry: () => ref.invalidate(favoritesControllerProvider),
             ),
             data: (items) => items.isEmpty
-                ? Text(l10n.profileNoFavorites, key: const Key('no_favorites'))
-                : Column(
-                    children: [
-                      for (final f in items)
-                        ListTile(
-                          key: Key('profile_favorite_${f.tmdbMovieId}'),
-                          contentPadding: EdgeInsets.zero,
-                          leading: SizedBox(
-                            width: 36,
-                            child: PosterImage(
+                ? _EmptyText(
+                    l10n.profileNoFavorites,
+                    key: const Key('no_favorites'),
+                  )
+                : PosterCarousel(
+                    itemCount: items.length,
+                    itemWidth: _itemWidth,
+                    itemBuilder: (context, index) {
+                      final f = items[index];
+                      return Stack(
+                        children: [
+                          InkWell(
+                            key: Key('profile_favorite_${f.tmdbMovieId}'),
+                            borderRadius: BorderRadius.circular(AppRadius.md),
+                            onTap: () => showMovieDetailDialog(
+                              context,
+                              movieId: f.tmdbMovieId,
+                              title: f.title,
                               posterPath: f.posterPath,
-                              size: PosterSize.w185,
-                              radius: AppRadius.sm,
                             ),
-                          ),
-                          title: Text(
-                            f.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          onTap: () => showMovieDetailDialog(
-                            context,
-                            movieId: f.tmdbMovieId,
-                            title: f.title,
-                            posterPath: f.posterPath,
-                          ),
-                          trailing: IconButton(
-                            key: Key('remove_favorite_${f.tmdbMovieId}'),
-                            tooltip: l10n.removeFavoriteTooltip,
-                            icon: const Icon(
-                              Icons.favorite,
-                              color: AppColors.primary,
-                            ),
-                            onPressed: () async {
-                              final messenger = ScaffoldMessenger.of(context);
-                              try {
-                                await ref
-                                    .read(favoritesControllerProvider.notifier)
-                                    .remove(f.tmdbMovieId);
-                              } on Object {
-                                messenger.showSnackBar(
-                                  SnackBar(
-                                    content: Text(l10n.favoriteChangeError),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                PosterImage(
+                                  posterPath: f.posterPath,
+                                  size: PosterSize.w342,
+                                  border: const BorderSide(
+                                    color: AppColors.border,
                                   ),
-                                );
-                              }
-                            },
+                                ),
+                                const SizedBox(height: AppSpacing.sm),
+                                Text(
+                                  f.title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: text.titleSmall,
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                    ],
+                          Positioned(
+                            top: AppSpacing.xs,
+                            right: AppSpacing.xs,
+                            child: IconButton(
+                              key: Key('remove_favorite_${f.tmdbMovieId}'),
+                              tooltip: l10n.removeFavoriteTooltip,
+                              visualDensity: VisualDensity.compact,
+                              style: IconButton.styleFrom(
+                                backgroundColor: AppColors.background
+                                    .withValues(alpha: 0.85),
+                              ),
+                              icon: const Icon(
+                                Icons.favorite_rounded,
+                                size: 20,
+                                color: AppColors.accent,
+                              ),
+                              onPressed: () async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                try {
+                                  await ref
+                                      .read(
+                                        favoritesControllerProvider.notifier,
+                                      )
+                                      .remove(f.tmdbMovieId);
+                                } on Object {
+                                  messenger.showSnackBar(
+                                    SnackBar(
+                                      content: Text(l10n.favoriteChangeError),
+                                    ),
+                                  );
+                                }
+                              },
+                            ),
+                          ),
+                        ],
+                      );
+                    },
                   ),
           ),
         ],
@@ -234,13 +437,40 @@ class FavoritesSection extends ConsumerWidget {
   }
 }
 
-/// Películas vistas con su puntuación, editable desde aquí. Quitar de vistas
-/// avisa antes si la película tiene puntuación, porque se elimina con ella.
-class WatchedSection extends ConsumerWidget {
+/// Elementos por página de cada sección paginada.
+const watchedPageSize = 4;
+const interestsPageSize = 5;
+
+/// Orden estable de una colección: la más reciente primero según la fecha en que
+/// se agregó y, si empatan, por ID de TMDB. No depende de cambios posteriores
+/// (puntuar, editar), así ningún elemento salta de página.
+List<T> _stableOrder<T>(
+  List<T> items,
+  DateTime? Function(T) createdAt,
+  int Function(T) id,
+) {
+  final epoch = DateTime.fromMillisecondsSinceEpoch(0);
+  return [...items]..sort((a, b) {
+    final byDate = (createdAt(b) ?? epoch).compareTo(createdAt(a) ?? epoch);
+    return byDate != 0 ? byDate : id(b).compareTo(id(a));
+  });
+}
+
+/// Películas vistas con su puntuación, editable desde aquí, de a
+/// [watchedPageSize] por página. Quitar de vistas avisa antes si la película
+/// tiene puntuación, porque se elimina con ella.
+class WatchedSection extends ConsumerStatefulWidget {
   const WatchedSection({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<WatchedSection> createState() => _WatchedSectionState();
+}
+
+class _WatchedSectionState extends ConsumerState<WatchedSection> {
+  int _page = 1;
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final watched = ref.watch(watchedControllerProvider);
 
@@ -249,7 +479,12 @@ class WatchedSection extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SectionHeader(title: l10n.profileWatchedTitle),
+          SectionHeader(
+            title: l10n.profileWatchedTitle,
+            trailing: watched.hasValue
+                ? _CountBadge(watched.requireValue.length)
+                : null,
+          ),
           watched.when(
             loading: () => const LinearProgressIndicator(),
             error: (_, _) => _SectionError(
@@ -257,48 +492,168 @@ class WatchedSection extends ConsumerWidget {
               message: l10n.profileLoadError,
               onRetry: () => ref.invalidate(watchedControllerProvider),
             ),
-            data: (items) => items.isEmpty
-                ? Text(l10n.profileWatchedEmpty, key: const Key('no_watched'))
-                : Column(
-                    children: [
-                      for (final w in items)
-                        ListTile(
-                          key: Key('profile_watched_${w.tmdbMovieId}'),
-                          contentPadding: EdgeInsets.zero,
-                          leading: SizedBox(
-                            width: 36,
-                            child: PosterImage(
-                              posterPath: w.posterPath,
-                              size: PosterSize.w185,
-                              radius: AppRadius.sm,
-                            ),
-                          ),
-                          title: Text(
-                            w.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: WatchedRatingRow(item: w),
-                          onTap: () => showMovieDetailDialog(
-                            context,
-                            movieId: w.tmdbMovieId,
-                            title: w.title,
-                            posterPath: w.posterPath,
-                          ),
-                          trailing: IconButton(
-                            key: Key('remove_watched_${w.tmdbMovieId}'),
-                            tooltip: l10n.detailRemoveWatched,
-                            icon: const Icon(Icons.visibility_off_outlined),
-                            onPressed: () => confirmAndUnwatch(
-                              context,
-                              ref,
-                              movieId: w.tmdbMovieId,
-                              hasRating: w.rating != null,
-                            ),
-                          ),
+            data: (all) {
+              if (all.isEmpty) {
+                return _EmptyText(
+                  l10n.profileWatchedEmpty,
+                  key: const Key('no_watched'),
+                );
+              }
+              final ordered = _stableOrder(
+                all,
+                (w) => w.createdAt,
+                (w) => w.tmdbMovieId,
+              );
+              final pages = pageCount(ordered.length, watchedPageSize);
+              final page = _page.clamp(1, pages);
+              return Column(
+                children: [
+                  for (final (index, w) in pageOf(
+                    ordered,
+                    page,
+                    watchedPageSize,
+                  ).indexed) ...[
+                    if (index > 0) const Divider(),
+                    _MovieRow(
+                      rowKey: Key('profile_watched_${w.tmdbMovieId}'),
+                      posterPath: w.posterPath,
+                      title: w.title,
+                      details: WatchedRatingRow(item: w),
+                      onTap: () => showMovieDetailDialog(
+                        context,
+                        movieId: w.tmdbMovieId,
+                        title: w.title,
+                        posterPath: w.posterPath,
+                      ),
+                      trailing: IconButton(
+                        key: Key('remove_watched_${w.tmdbMovieId}'),
+                        tooltip: l10n.detailRemoveWatched,
+                        icon: const Icon(Icons.visibility_off_outlined),
+                        onPressed: () => confirmAndUnwatch(
+                          context,
+                          ref,
+                          movieId: w.tmdbMovieId,
+                          hasRating: w.rating != null,
                         ),
-                    ],
+                      ),
+                    ),
+                  ],
+                  PaginationBar(
+                    keyPrefix: 'watched_pagination',
+                    current: page,
+                    totalPages: pages,
+                    onChanged: (p) => setState(() => _page = p),
                   ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Películas que le interesan al usuario (las que quiere ver), de a
+/// [interestsPageSize] por página. Incluye las que marcó desde la ficha y las
+/// que marcó "Me interesa" en una recomendación.
+class InterestsSection extends ConsumerStatefulWidget {
+  const InterestsSection({super.key});
+
+  @override
+  ConsumerState<InterestsSection> createState() => _InterestsSectionState();
+}
+
+class _InterestsSectionState extends ConsumerState<InterestsSection> {
+  int _page = 1;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final interests = ref.watch(interestsControllerProvider);
+
+    return AppCard(
+      key: const Key('profile_interests'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionHeader(
+            title: l10n.profileInterestsTitle,
+            trailing: interests.hasValue
+                ? _CountBadge(interests.requireValue.length)
+                : null,
+          ),
+          interests.when(
+            loading: () => const LinearProgressIndicator(),
+            error: (_, _) => _SectionError(
+              errorKey: const Key('interests_error'),
+              message: l10n.profileLoadError,
+              onRetry: () => ref.invalidate(interestsControllerProvider),
+            ),
+            data: (all) {
+              if (all.isEmpty) {
+                return _EmptyText(
+                  l10n.profileInterestsEmpty,
+                  key: const Key('no_interests'),
+                );
+              }
+              final ordered = _stableOrder(
+                all,
+                (i) => i.createdAt,
+                (i) => i.tmdbMovieId,
+              );
+              final pages = pageCount(ordered.length, interestsPageSize);
+              final page = _page.clamp(1, pages);
+              return Column(
+                children: [
+                  for (final (index, item) in pageOf(
+                    ordered,
+                    page,
+                    interestsPageSize,
+                  ).indexed) ...[
+                    if (index > 0) const Divider(),
+                    _MovieRow(
+                      rowKey: Key('profile_interest_${item.tmdbMovieId}'),
+                      posterPath: item.posterPath,
+                      title: item.title,
+                      details: const SizedBox.shrink(),
+                      onTap: () => showMovieDetailDialog(
+                        context,
+                        movieId: item.tmdbMovieId,
+                        title: item.title,
+                        posterPath: item.posterPath,
+                      ),
+                      trailing: IconButton(
+                        key: Key('remove_interest_${item.tmdbMovieId}'),
+                        tooltip: l10n.removeInterestTooltip,
+                        icon: const Icon(
+                          Icons.bookmark_rounded,
+                          color: AppColors.link,
+                        ),
+                        onPressed: () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          try {
+                            await ref
+                                .read(interestsControllerProvider.notifier)
+                                .remove(item.tmdbMovieId);
+                          } on Object {
+                            messenger.showSnackBar(
+                              SnackBar(content: Text(l10n.favoriteChangeError)),
+                            );
+                          }
+                        },
+                      ),
+                    ),
+                  ],
+                  PaginationBar(
+                    keyPrefix: 'interests_pagination',
+                    current: page,
+                    totalPages: pages,
+                    onChanged: (p) => setState(() => _page = p),
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -323,7 +678,12 @@ class HistorySection extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SectionHeader(title: l10n.profileHistoryTitle),
+          SectionHeader(
+            title: l10n.profileHistoryTitle,
+            trailing: history.hasValue
+                ? _CountBadge(history.requireValue.length)
+                : null,
+          ),
           history.when(
             loading: () => const LinearProgressIndicator(),
             error: (_, _) => _SectionError(
@@ -332,17 +692,19 @@ class HistorySection extends ConsumerWidget {
               onRetry: () => ref.invalidate(recommendationHistoryProvider),
             ),
             data: (items) => items.isEmpty
-                ? Text(
+                ? _EmptyText(
                     l10n.profileHistoryEmpty,
                     key: const Key('history_empty'),
                   )
                 : Column(
                     children: [
-                      for (final item in items)
+                      for (final (index, item) in items.indexed) ...[
+                        if (index > 0) const Divider(),
                         _HistoryTile(
                           item: item,
                           dateLabel: date.format(item.createdAt.toLocal()),
                         ),
+                      ],
                     ],
                   ),
           ),
@@ -362,32 +724,18 @@ class _HistoryTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final movie = item.recommendation;
     final l10n = AppLocalizations.of(context);
-    return ListTile(
-      key: Key('history_${item.requestId}'),
-      contentPadding: EdgeInsets.zero,
-      leading: SizedBox(
-        width: 36,
-        child: PosterImage(
-          posterPath: movie?.posterPath,
-          size: PosterSize.w185,
-          radius: AppRadius.sm,
-        ),
-      ),
-      title: Text(
-        movie?.title ?? _statusText(l10n, item.status),
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-      ),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: AppSpacing.xs),
-        child: Wrap(
-          spacing: AppSpacing.sm,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            RecommendationStatusPill(status: item.status),
-            Text(dateLabel, style: Theme.of(context).textTheme.bodySmall),
-          ],
-        ),
+    return _MovieRow(
+      rowKey: Key('history_${item.requestId}'),
+      posterPath: movie?.posterPath,
+      title: movie?.title ?? _statusText(l10n, item.status),
+      details: Wrap(
+        spacing: AppSpacing.sm,
+        runSpacing: AppSpacing.xs,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          RecommendationStatusPill(status: item.status),
+          Text(dateLabel, style: Theme.of(context).textTheme.bodySmall),
+        ],
       ),
       trailing: movie == null
           ? null
@@ -413,7 +761,7 @@ class _HistoryTile extends StatelessWidget {
         RecommendationStatus.pending => l10n.statusPending,
         RecommendationStatus.processing => l10n.statusProcessing,
         RecommendationStatus.retrying => l10n.statusRetrying,
-        RecommendationStatus.completed => l10n.statusCompleted,
+        RecommendationStatus.completed => l10n.recoResultTitle,
         RecommendationStatus.failed => l10n.recoFailedTitle,
       };
 }

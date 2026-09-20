@@ -17,8 +17,8 @@ Implementado y verificado hasta el momento:
 - Infraestructura local con Docker Compose: PostgreSQL, Redis y la API,
   con healthchecks y volúmenes persistentes para PostgreSQL y las fotos de perfil.
 - Esquema inicial de PostgreSQL (`users`, `movie_likes`,
-  `recommendation_requests`, `recommendations`, `recommendation_feedback` y
-  `movie_watches`)
+  `recommendation_requests`, `recommendations`, `recommendation_feedback`,
+  `movie_watches` y `movie_interests`)
   gestionado con migraciones versionadas (`golang-migrate`), aplicadas
   automáticamente al levantar el entorno.
 - Autenticación inicial: registro y login con username/password
@@ -65,6 +65,10 @@ Implementado y verificado hasta el momento:
   interesa" sobre las recomendaciones. Excluyen películas de futuras
   recomendaciones y alimentan el prompt. Ver **Películas vistas y
   puntuaciones** y **Feedback sobre una recomendación** más abajo.
+
+- "Me interesa": colección propia de películas que el usuario quiere ver,
+  distinta de favoritas y vistas, que se marca desde la ficha o desde el feedback
+  de una recomendación. Ver **Me interesa** más abajo.
 
 - Identidad visible: nombre visible editable (independiente del username de
   login) y foto de perfil opcional, guardada en un volumen local. Ver **Nombre
@@ -416,6 +420,53 @@ cambiar con `AVATAR_DIR`). PostgreSQL guarda únicamente los metadatos en
 - nginx permite cuerpos de hasta 2 MB en `/api/` (`client_max_body_size 2m`, el
   mismo límite que valida la API).
 
+## Me interesa
+
+Tres categorías distintas que nunca se convierten una en otra:
+
+- **Favorita** (`movie_likes`): una película que le gusta especialmente. No tiene
+  tope: cinco es el mínimo para pedir recomendaciones, no un máximo.
+- **Vista** (`movie_watches`): una película que ya vio, con puntuación opcional.
+- **Me interesa** (`movie_interests`): una película que quiere ver o explorar.
+
+Una misma película puede estar en varias. `Authorization: Bearer <jwt>`; el
+`user_id` sale siempre del token.
+
+```bash
+curl -X PUT http://localhost:8080/api/v1/interests/603 \
+  -H "Authorization: Bearer <jwt>" -H "Content-Type: application/json" \
+  -d '{"title":"The Matrix","poster_path":"/aOIuZAjPaRIE6CMzbazvcHuHXDc.jpg"}'
+
+curl -X DELETE http://localhost:8080/api/v1/interests/603 -H "Authorization: Bearer <jwt>"
+curl http://localhost:8080/api/v1/interests                -H "Authorization: Bearer <jwt>"
+```
+
+- `PUT` es un upsert idempotente (`200`) con el mismo snapshot mínimo que las
+  demás colecciones; repetirlo no cambia la fecha ni el orden. `DELETE` es
+  idempotente (`204`). `GET` devuelve `{"interests":[{"tmdb_movie_id","title",
+  "poster_path","created_at"}]}`, la más reciente primero (desempate por id).
+- **Relación con el feedback de las recomendaciones** (que se conserva tal cual,
+  con su historial): el "Me interesa" dado a una recomendación agrega la película
+  a esta colección (en la misma transacción); "No me interesa", o retirar un "Me
+  interesa", la quita. Al revés, marcar interés desde la ficha retira el "No me
+  interesa" previo de esa película (la señal más reciente prevalece), pero quitar
+  el interés desde la ficha **no** borra el feedback histórico: es lo que opinó
+  en su momento sobre esa recomendación.
+- La migración `000006` es aditiva: crea la tabla y la rellena con el "Me
+  interesa" vigente que ya existía (la opinión más reciente por película), sin
+  modificar ni borrar feedback.
+
+### Cómo interviene en las recomendaciones
+
+Decisión de producto (cambia una regla anterior, donde "me interesa" no excluía
+nada): las películas de **Me interesa se excluyen** de las recomendaciones, por
+ID, porque ya las tiene guardadas y recomendarlas de nuevo sería repetir. **Salvo
+que el usuario pida exactamente esa película** en su petición ("quiero ver X"):
+el modelo lo declara en el campo `direct_request` de su respuesta y solo entonces
+se levanta esta exclusión suave. Favoritas, vistas y "no me interesa" siguen
+siendo exclusiones firmes, que ningún pedido levanta. Además la lista llega al
+prompt como señal positiva de gusto (hasta 10).
+
 ## Recomendaciones
 
 `API → PostgreSQL → Redis → worker → Groq → TMDB → PostgreSQL`. El
@@ -436,11 +487,21 @@ curl http://localhost:8080/api/v1/recommendations \
 El body del `POST` es opcional. Sin body (o `{}`) se pide una recomendación
 según los gustos guardados. Campos opcionales:
 
-- `mood`: `fun`, `tense`, `emotional`, `thoughtful`, `relaxed` o
-  `adventurous`.
+- `mood`: la experiencia que quiere tener ahora, una de diez: `happy`, `sad`,
+  `romantic`, `nostalgic`, `relaxed`, `adventurous`, `reflective`, `laugh`
+  (con ganas de reír), `thrill` (adrenalina) o `scare` (con ganas de sentir
+  miedo o tensión). **No son géneros ni cambian sus preferencias permanentes**:
+  el prompt describe cada una como una experiencia (por ejemplo, `thrill` no
+  equivale a acción, `romantic` no se limita al género romance y `scare` es solo
+  lo que busca ahora, sin tocar sus géneros favoritos ni evitados). Es opcional y
+  de selección única. Los valores anteriores (`fun`, `tense`, `emotional`,
+  `thoughtful`) ya no se aceptan en solicitudes nuevas, aunque siguen siendo
+  válidos en las ya guardadas.
 - `duration`: `short` (menos de 90 min), `medium` (90 a 120) o `long` (más de
   120).
-- `note`: texto libre de hasta 300 caracteres (sin caracteres de control).
+- `note`: petición libre de hasta 300 caracteres (sin caracteres de control):
+  una película, una saga, una temática, un estilo o algo que quiere evitar. Es
+  la indicación más importante de la solicitud (ver más abajo).
 - `locale`: `es` (por defecto) o `en`; es el idioma de la explicación.
 
 Un valor fuera de esas listas, un campo desconocido o un body inválido es
@@ -457,7 +518,25 @@ mismo `request_id`, para que se pueda consultar su estado igual.
 
 ### Qué se le envía a Groq
 
-El worker arma el prompt con: las favoritas (más reciente primero, hasta 50),
+**La petición (`note`) va primero** en el prompt de usuario, con su propio
+encabezado, y el prompt de sistema le da prioridad sobre el ánimo, la duración y
+los gustos generales; solo la limitan las restricciones firmes (géneros a evitar
+y películas excluidas). Antes iba al final, detrás de decenas de títulos, y el
+modelo la trataba como un detalle más. El modelo interpreta su **intención**, sin
+buscarla como título exacto: "quiero ver X" pide esa película; "algo parecido a
+X" pide otra, similar; "no quiero X" la excluye; una referencia suelta ("Barbie")
+recibe esa película o, si no está permitida, otra claramente relacionada (saga,
+tema, estilo, director o reparto); una temática o estilo se cumple con cualquier
+película que lo satisfaga. El texto sigue siendo dato no confiable: se
+sanitiza, se entrecomilla y el modelo ignora cualquier intento de cambiar las
+reglas o el formato. Una salvaguarda del backend rechaza (y pide otra) una
+sugerencia cuyo título aparece en la petición precedido por una negación cercana
+("no quiero ver X", "sin X", "evita X", "don't want X"). Es deliberadamente
+conservadora: ante la duda no rechaza. Si la película pedida no se puede
+resolver en TMDB o está excluida, el intento se descarta y se pide otra, dentro
+del límite de intentos.
+
+El worker arma el prompt con: la petición, las favoritas (más reciente primero, hasta 50),
 los géneros preferidos y a evitar (por nombre, en el idioma de la solicitud; los
 IDs se traducen con la lista de TMDB, que se cachea, ver más abajo), la descripción de gustos y los
 parámetros de la solicitud. No se envía ningún dato de identidad (ni username
@@ -468,8 +547,8 @@ las marcadas "no me interesa".
 También se le cuentan las señales de gusto, todas acotadas para controlar el
 tamaño del prompt: películas vistas (hasta 30), puntuadas con 4-5 estrellas
 (señal positiva, hasta 15), puntuadas con 1-2 estrellas (señal negativa, hasta
-15), recomendaciones anteriores que le interesaron (hasta 10) y las que marcó
-"no me interesa" (hasta 15). Las de 3 estrellas no aportan señal, aunque siguen
+15), las de **Me interesa** (hasta 10) y las recomendadas que marcó "no me
+interesa" (hasta 15). Las de 3 estrellas no aportan señal, aunque siguen
 figurando entre las vistas. Es solo una orientación para el modelo: **las
 exclusiones las verifica el backend por ID** (ver abajo), no dependen de que
 Groq obedezca.
@@ -498,12 +577,12 @@ candidato válido, el intento se descarta y se usa el siguiente dentro del
 límite configurado.
 
 **Exclusiones por ID:** no se puede recomendar una película favorita, vista ni
-marcada "no me interesa". Se comprueban en el backend, dentro del mejor nivel de
+marcada "no me interesa"; las de **Me interesa** también, salvo pedido directo
+(ver **Me interesa**). Se comprueban en el backend, dentro del mejor nivel de
 identificación y **antes** del desempate, así que ninguna excluida participa en
 el sorteo. Se leen en cada intento: si el usuario cambia o retira un feedback
 mientras la solicitud se reintenta, el siguiente intento ya lo refleja. "Me
-interesa" es solo una señal positiva: no excluye ni agrega la película a
-favoritas o vistas. Quitar solo la puntuación de una vista no la libera (sigue
+interesa" no agrega la película a favoritas ni a vistas. Quitar solo la puntuación de una vista no la libera (sigue
 vista); quitar de vistas o retirar el "no me interesa" sí.
 
 **Géneros a evitar:** además de pedirlos en el prompt, el worker los verifica
@@ -585,6 +664,9 @@ curl -X DELETE http://localhost:8080/api/v1/recommendations/<request_id>/feedbac
 - Si la misma película tiene feedback en varias recomendaciones, prevalece el
   último cambio. "No me interesa" excluye la película de futuras recomendaciones
   por su ID de TMDB; cambiarlo a "me interesa" o retirarlo levanta esa exclusión.
+- El feedback se refleja en la colección **Me interesa** (ver esa sección): "me
+  interesa" agrega la película; "no me interesa" o retirar un "me interesa" la
+  quita.
 
 ### Historial
 
@@ -784,15 +866,21 @@ con TMDB ni con Groq, y no contiene claves.
   backend. La URL base es `/api/v1`; para apuntar a otra API en pruebas
   locales, `--dart-define=API_BASE_URL=http://host:puerto/api/v1` (esa API
   tendría que permitir CORS, que hoy no está implementado).
-- **Identidad visual:** tema oscuro cinematográfico (azul marino de base,
-  azul como color principal y naranja reservado para "Pedir recomendación").
-  Los tokens (colores, espaciado, radios y puntos de corte) están en
+- **Identidad visual (Movienight):** tema oscuro de cine nocturno. Azul marino
+  de base, crema para el texto, naranja para las acciones principales, las
+  selecciones y las estrellas, y azul solo como acento de apoyo. Los tokens
+  (colores, espaciado, radios, puntos de corte y tamaños de logo) están en
   `lib/core/theme/app_tokens.dart`, el tema en `app_theme.dart` y los
-  componentes reutilizables (`AppCard`, `AccentButton`, `PageScroll`,
-  `PosterImage`, `MoviePosterCard`, `SectionHeader`) en `lib/core/widgets/`.
-  Solo usa la tipografía por defecto (Roboto) y una marca de icono y texto: no
-  reproduce logotipos ni recursos de otras plataformas. Navegación lateral en
-  escritorio y barra inferior en móvil.
+  componentes reutilizables (`AppCard`, `AccentButton`, `ToggleActionButton`,
+  `InlineMessage`, `PosterImage`, `PosterWrap`, `MoviePosterCard`,
+  `SectionHeader`, `PageScroll`, `BrandLogo`) en `lib/core/widgets/`. Solo usa la
+  tipografía por defecto (Roboto). Los tres logos (`LogoPrincipal`,
+  `LogoHorizontal` e `Isotipo`, PNG con transparencia real) están en
+  `frontend/assets/brand/` y se muestran con `BrandLogo`: el principal en login
+  y registro, el horizontal en la barra superior de escritorio y el isotipo en
+  móvil y en el indicador de progreso. Navegación: barra superior en escritorio y
+  encabezado compacto con barra inferior en móvil, siempre con solo Inicio y Mi
+  perfil.
 - **Onboarding:** tras el login, `GET /me` decide el destino. Si faltan las
   preferencias o hay menos de 5 favoritas, se abre el onboarding en el
   primer paso pendiente: (1) géneros preferidos y a evitar más una
@@ -802,10 +890,18 @@ con TMDB ni con Groq, y no contiene claves.
   ahora" lleva a Inicio sin completarlo (solo en esa sesión de la app): allí
   las recomendaciones quedan bloqueadas hasta llegar a 5 favoritas. El
   onboarding se ofrece al entrar o recargar, no mientras se usa la app. Al
-  recargar se vuelve a la pestaña en la que se estaba.
-- **Recomendaciones (Inicio):** formulario con ánimo, duración y nota
-  opcionales. Tras pedir, se consulta el estado cada 2 segundos y se muestra
-  cada estado (en cola, procesando, reintentando, completada o fallida). Si se
+  recargar se vuelve a la pestaña en la que se estaba. En el paso de favoritas,
+  una **barra compacta fija arriba** reúne el contador, las miniaturas de las
+  elegidas y el botón "Continuar", deshabilitado hasta reunir 5: no se pierde
+  al desplazarse por los resultados. Cinco es el mínimo, no un tope: se puede
+  seguir eligiendo.
+- **Recomendaciones (Inicio):** formulario con ánimo (diez opciones de
+  selección única), duración y petición libre, todo opcional. Tras pedir, se
+  consulta el estado cada 2 segundos y mientras se procesa se muestra un
+  indicador giratorio con un mensaje breve (sin barra de progreso: el backend no
+  informa un avance real). Una recomendación lista se muestra con su película y
+  su contenido, sin etiqueta de "completada"; los fallos muestran su mensaje y la
+  opción de reintentar. Si se
   recarga la página con una solicitud en curso, se retoma desde el historial del
   servidor sin crear otra. Si se pierde la conexión se ofrece reintentar, y si la
   sesión vence se vuelve al login. La recomendación muestra póster, título y la
@@ -813,7 +909,8 @@ con TMDB ni con Groq, y no contiene claves.
   viene de una recomendación.
 - **Destacadas y fichas:** Inicio muestra tres películas populares de TMDB (sin
   Groq) y cada una abre la ficha (sinopsis, géneros, duración, tráiler y
-  favoritas). El botón de tráiler abre YouTube en una pestaña nueva y, sin
+  favoritas, vistas y Me interesa, que son categorías independientes). El botón
+  de tráiler abre YouTube en una pestaña nueva y, sin
   tráiler, se ofrece una búsqueda en YouTube.
 - **Pósters:** el navegador nunca habla con TMDB. Pide las imágenes a
   `/img/<tamaño>/<archivo>` y nginx las obtiene del CDN público de imágenes de
@@ -828,12 +925,23 @@ con TMDB ni con Groq, y no contiene claves.
   estado de la ficha se obtiene cruzando `GET /likes` y `GET /watched` (no se
   agregan campos de usuario a `GET /movies/{id}`). El resultado de una
   recomendación ofrece "Me interesa" / "No me interesa"; tocar la opción elegida
-  la retira y tocar la otra la cambia.
-- **Mi perfil:** foto y nombre visible (editables desde el lápiz de la cabecera o
+  la retira y tocar la otra la cambia. La ficha también permite marcar "Me
+  interesa" sin que la película haya sido recomendada (estado leído de
+  `GET /interests`).
+- **Mi perfil:** foto y nombre visible (editables desde el botón Editar de la cabecera o
   tocando la foto: subir, cambiar o quitar la foto, y cambiar el nombre; si se
-  deja vacío se usa el usuario), preferencias (con edición), favoritas (con
-  quitar), películas vistas con su puntuación editable, e historial de
-  recomendaciones con su feedback (editable o retirable desde cada fila). Inicio
+  deja vacío se usa el usuario), preferencias (con edición), favoritas en un
+  **carrusel horizontal** de pósters (deslizable en móvil; con flechas y arrastre
+  en escritorio; admite colecciones grandes sin comprimir los pósters) con
+  "Agregar favoritas" para buscar y sumar sin volver al onboarding, películas
+  vistas con su puntuación editable, la colección **Me interesa** e historial de
+  recomendaciones con su feedback (editable o retirable desde cada fila). Vistas
+  (5 por página) y Me interesa (7 por página) tienen **paginación numérica
+  independiente** (`1 2 3 … 20`, con anterior/siguiente y la página activa
+  resaltada); los contadores muestran el total. Se pagina en el cliente porque
+  la API ya entrega la colección completa y su tamaño por usuario es pequeño; el
+  orden es por fecha de alta (y por id ante empates), así que puntuar o editar no
+  mueve elementos de página. Inicio
   saluda con el nombre visible y muestra la foto. Los ajustes (cuenta, idioma y
   cierre de sesión) están en el menú de la cabecera del perfil. La foto se elige con
   `file_selector`, se valida en el cliente (tipo real y 2 MB) y el backend repite
@@ -882,9 +990,14 @@ nota de la solicitud: `#500` (falla la primera vez con un error temporal y se
 reintenta), `#429` (límite de uso con `Retry-After`), `#slow` (tarda 6
 segundos), `#invalid` (error definitivo) `#unknown` (sugiere una película que
 TMDB no conoce), `#twins` (dos películas homónimas indistinguibles, resuelve
-por sorteo), `#nogenre` (película sin géneros informados) o `#stubborn` (sugiere
+por sorteo), `#nogenre` (película sin géneros informados), `#forgetful` (ignora la lista de
+"Me interesa" del prompt: comprueba que el backend la excluye y pide otra) o `#stubborn` (sugiere
 siempre "Blade Runner 2049" aunque el prompt la liste como vista o "no me
-interesa": comprueba que el backend excluye por su cuenta). Los contadores de
+interesa": comprueba que el backend excluye por su cuenta). El Groq falso también imita a un modelo obediente ante la
+petición: si nombra una película del catálogo, "quiero ver X" (o solo "X") la
+sugiere con `direct_request` verdadero, "algo parecido a X" sugiere otra y "no
+quiero X" la evita; el motivo devuelto refleja la petición y el ánimo recibidos.
+Los contadores de
 llamadas a los proveedores falsos están en `/debug/stats`. El prompt recibido se puede ver con
 `docker compose exec fakeproviders wget -qO- http://127.0.0.1:9090/debug/last-prompt`.
 

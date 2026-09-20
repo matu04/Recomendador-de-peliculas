@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"backend/internal/interests"
 	"backend/internal/likes"
 	"backend/internal/movies"
 	"backend/internal/profile"
@@ -58,6 +59,12 @@ type processorQueue interface {
 	Ack(ctx context.Context, requestID uuid.UUID) error
 	Requeue(ctx context.Context, requestID uuid.UUID) error
 	ReclaimAbandoned(ctx context.Context) (int, error)
+}
+
+// interestsReader lee la colección "Me interesa"; lo satisface
+// *interests.Repository.
+type interestsReader interface {
+	ListByUser(ctx context.Context, userID uuid.UUID) ([]interests.Interest, error)
 }
 
 type likesReader interface {
@@ -111,6 +118,7 @@ type ProcessorDeps struct {
 	Queue       processorQueue
 	Likes       likesReader
 	Watched     watchedReader
+	Interests   interestsReader
 	Feedback    feedbackReader
 	Preferences preferencesReader
 	Genres      genreNamer
@@ -133,6 +141,7 @@ type Processor struct {
 	queue       processorQueue
 	likes       likesReader
 	watched     watchedReader
+	interests   interestsReader
 	feedback    feedbackReader
 	preferences preferencesReader
 	genres      genreNamer
@@ -156,6 +165,7 @@ func NewProcessor(deps ProcessorDeps) *Processor {
 		queue:       deps.Queue,
 		likes:       deps.Likes,
 		watched:     deps.Watched,
+		interests:   deps.Interests,
 		feedback:    deps.Feedback,
 		preferences: deps.Preferences,
 		genres:      deps.Genres,
@@ -277,12 +287,16 @@ func (p *Processor) process(ctx context.Context, id uuid.UUID) (ack bool, err er
 		if err != nil {
 			return p.infraFailure(ctx, id, err)
 		}
+		interested, err := p.interests.ListByUser(ctx, req.UserID)
+		if err != nil {
+			return p.infraFailure(ctx, id, err)
+		}
 		feedback, err := p.feedback.ListFeedbackByUser(ctx, req.UserID)
 		if err != nil {
 			return p.infraFailure(ctx, id, err)
 		}
 
-		taste := userTaste{Liked: liked, Watched: watchedMovies, Feedback: feedback, Prefs: prefs}
+		taste := userTaste{Liked: liked, Watched: watchedMovies, Interested: interested, Feedback: feedback, Prefs: prefs}
 		rec, failure := p.generate(ctx, req, taste, rejected)
 		if failure == nil {
 			return p.complete(ctx, req, rec)
@@ -340,16 +354,22 @@ func (p *Processor) process(ctx context.Context, id uuid.UUID) (ack bool, err er
 // userTaste reúne todo lo que se sabe del usuario en un intento: lo que se le
 // cuenta a Groq (señales) y lo que el resolver excluye (por ID de TMDB).
 type userTaste struct {
-	Liked    []likes.Like
-	Watched  []watched.Watch
-	Feedback []FeedbackEntry
-	Prefs    profile.Preferences
+	Liked      []likes.Like
+	Watched    []watched.Watch
+	Interested []interests.Interest
+	Feedback   []FeedbackEntry
+	Prefs      profile.Preferences
 }
 
 // exclusions son las películas que no se pueden recomendar: favoritas, vistas y
-// las que el usuario marcó "no me interesa". "Me interesa" no excluye nada.
-func (t userTaste) exclusions() Exclusions {
-	var ex Exclusions
+// las que el usuario marcó "no me interesa"; además, las guardadas en "Me
+// interesa" (exclusión suave: se levanta si la petición pide justo esa
+// película) y lo que la petición pide evitar. note es la petición del usuario.
+func (t userTaste) exclusions(note string) Exclusions {
+	ex := Exclusions{Note: note}
+	for _, i := range t.Interested {
+		ex.InterestedIDs = append(ex.InterestedIDs, i.TMDBMovieID)
+	}
 	for _, l := range t.Liked {
 		ex.FavoriteIDs = append(ex.FavoriteIDs, l.TMDBMovieID)
 	}
@@ -379,7 +399,7 @@ func (p *Processor) generate(ctx context.Context, req Request, taste userTaste, 
 	if err != nil {
 		return Recommendation{}, classifyAttemptError(err)
 	}
-	rec, err := p.resolver.Resolve(ctx, suggestion, taste.exclusions(), taste.Prefs.AvoidedGenreIDs)
+	rec, err := p.resolver.Resolve(ctx, suggestion, taste.exclusions(req.Params.Note), taste.Prefs.AvoidedGenreIDs)
 	if err != nil {
 		failure := classifyAttemptError(err)
 		if failure.category == categoryUnusableSuggestion || failure.category == categoryAvoidedGenre {
@@ -397,7 +417,7 @@ func (p *Processor) generate(ctx context.Context, req Request, taste userTaste, 
 func (p *Processor) suggestionInput(ctx context.Context, req Request, taste userTaste, rejected []string) (SuggestionInput, error) {
 	prefs := taste.Prefs
 	input := SuggestionInput{
-		Liked: taste.Liked, Watched: taste.Watched, Feedback: taste.Feedback,
+		Liked: taste.Liked, Watched: taste.Watched, Interested: taste.Interested, Feedback: taste.Feedback,
 		TasteDescription: prefs.TasteDescription, Params: req.Params, Rejected: rejected,
 	}
 	if len(prefs.FavoriteGenreIDs) == 0 && len(prefs.AvoidedGenreIDs) == 0 {
@@ -529,7 +549,8 @@ func classifyAttemptError(err error) *attemptFailure {
 	case errors.Is(err, ErrAvoidedGenre), errors.Is(err, ErrGenresUnverifiable):
 		return &attemptFailure{retryable: true, category: categoryAvoidedGenre, cause: err}
 	case errors.Is(err, ErrMovieNotResolved), errors.Is(err, ErrAlreadyLiked),
-		errors.Is(err, ErrAlreadyWatched), errors.Is(err, ErrNotInterested):
+		errors.Is(err, ErrAlreadyWatched), errors.Is(err, ErrNotInterested),
+		errors.Is(err, ErrAlreadyInterested), errors.Is(err, ErrExcludedByNote):
 		return &attemptFailure{retryable: true, category: categoryUnusableSuggestion, cause: err}
 	case errors.Is(err, movies.ErrUpstreamPermanent):
 		return &attemptFailure{category: "error definitivo de TMDB", cause: err}

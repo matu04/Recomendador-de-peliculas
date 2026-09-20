@@ -336,12 +336,12 @@ func TestService_CreateRequest_PersistsNormalizedParams(t *testing.T) {
 	repo := &fakeRepository{createResult: Request{ID: uuid.New(), Status: StatusPending}}
 	svc := NewService(repo, &fakeQueue{}, enoughFavorites(), 5)
 
-	_, err := svc.CreateRequest(context.Background(), uuid.New(), RequestParams{Mood: "fun", Note: "  hola  ", Locale: "EN"})
+	_, err := svc.CreateRequest(context.Background(), uuid.New(), RequestParams{Mood: "happy", Note: "  hola  ", Locale: "EN"})
 
 	if err != nil {
 		t.Fatalf("error inesperado: %v", err)
 	}
-	want := RequestParams{Mood: "fun", Note: "hola", Locale: "en"}
+	want := RequestParams{Mood: "happy", Note: "hola", Locale: "en"}
 	if repo.createParams != want {
 		t.Fatalf("se esperaba persistir %+v, fue %+v", want, repo.createParams)
 	}

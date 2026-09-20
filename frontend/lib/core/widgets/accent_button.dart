@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_tokens.dart';
 
-/// Botón de la acción principal de la app (pedir recomendación): es el único
-/// lugar donde se usa el naranja de acento. El texto es azul marino oscuro para
-/// mantener el contraste.
+/// Botón grande de la acción principal de una pantalla (pedir recomendación):
+/// el `FilledButton` del tema ya es naranja; este añade tamaño, icono y estado
+/// de carga. El texto es azul marino para mantener el contraste.
 class AccentButton extends StatelessWidget {
   const AccentButton({
     super.key,

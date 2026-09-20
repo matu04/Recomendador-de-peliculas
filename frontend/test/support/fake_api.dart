@@ -56,10 +56,13 @@ class FakeApi {
     this.failLikes = false,
     this.failWatched = false,
     this.failFeedback = false,
+    this.failInterests = false,
     Iterable<Map<String, dynamic>> initialRequests = const [],
+    Iterable<Map<String, dynamic>> initialInterests = const [],
     Iterable<Map<String, dynamic>> initialWatched = const [],
   }) {
     requests.addAll(initialRequests);
+    interests.addAll(initialInterests);
     watched.addAll(initialWatched);
     for (final id in favoriteIds) {
       final movie = catalog.firstWhere(
@@ -86,6 +89,7 @@ class FakeApi {
   bool failLikes;
   bool failWatched;
   bool failFeedback;
+  bool failInterests;
 
   // ---- identidad (nombre visible y foto) ----
   /// Nombre visible del servidor; null = se usa el username.
@@ -101,6 +105,33 @@ class FakeApi {
 
   /// Vistas del servidor (la más reciente primero), con su puntuación o null.
   final watched = <Map<String, dynamic>>[];
+
+  /// Colección "Me interesa" del servidor (la más reciente primero).
+  final interests = <Map<String, dynamic>>[];
+  int _clock = 0;
+
+  /// Fecha creciente: cada alta posterior es más reciente que la anterior.
+  String _nextTimestamp() => DateTime.utc(
+    2026,
+    1,
+    1,
+  ).add(Duration(minutes: ++_clock)).toIso8601String();
+
+  /// Una película de "Me interesa", lista para pasar a [FakeApi.new].
+  static Map<String, dynamic> interest(
+    int id,
+    String title, {
+    required int minute,
+  }) => {
+    'tmdb_movie_id': id,
+    'title': title,
+    'poster_path': null,
+    'created_at': DateTime.utc(
+      2026,
+      1,
+      1,
+    ).add(Duration(minutes: minute)).toIso8601String(),
+  };
 
   // ---- recomendaciones ----
   /// Historial del servidor, la solicitud más reciente primero.
@@ -252,6 +283,9 @@ class FakeApi {
       case 'GET /api/v1/watched':
         if (failWatched) return _json(500, {'error': 'error interno'});
         return _json(200, {'watched': watched});
+      case 'GET /api/v1/interests':
+        if (failInterests) return _json(500, {'error': 'error interno'});
+        return _json(200, {'interests': interests});
       case 'POST /api/v1/recommendations':
         return _createRecommendation();
       case 'GET /api/v1/recommendations':
@@ -265,6 +299,11 @@ class FakeApi {
         .firstMatch(request.url.path);
     if (watchedMatch != null) {
       return _watchedChange(request, watchedMatch);
+    }
+    final interestMatch = RegExp(r'^/api/v1/interests/(\d+)$')
+        .firstMatch(request.url.path);
+    if (interestMatch != null) {
+      return _interestChange(request, int.parse(interestMatch.group(1)!));
     }
     final feedbackMatch = RegExp(r'^/api/v1/recommendations/([\w-]+)/feedback$')
         .firstMatch(request.url.path);
@@ -323,6 +362,7 @@ class FakeApi {
         'title': body['title'],
         'poster_path': body['poster_path'],
         'rating': body['rating'] ?? previous?['rating'],
+        'created_at': previous?['created_at'] ?? _nextTimestamp(),
       });
       return _json(200, watched.first);
     }
@@ -337,6 +377,55 @@ class FakeApi {
     return _json(404, {'error': 'no encontrado'});
   }
 
+  /// PUT/DELETE /interests/{id}: como el backend, conserva la fecha original si
+  /// ya estaba y borrar es idempotente.
+  http.Response _interestChange(http.Request request, int id) {
+    if (failInterests) return _json(500, {'error': 'error interno'});
+    if (request.method == 'PUT') {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      final index = interests.indexWhere((i) => i['tmdb_movie_id'] == id);
+      final entry = {
+        'tmdb_movie_id': id,
+        'title': body['title'],
+        'poster_path': body['poster_path'],
+        'created_at': index >= 0
+            ? interests[index]['created_at']
+            : _nextTimestamp(),
+      };
+      if (index >= 0) {
+        interests[index] = entry;
+      } else {
+        interests.insert(0, entry);
+      }
+      return _json(200, entry);
+    }
+    if (request.method == 'DELETE') {
+      interests.removeWhere((i) => i['tmdb_movie_id'] == id);
+      return http.Response('', 204);
+    }
+    return _json(404, {'error': 'no encontrado'});
+  }
+
+  /// Refleja el feedback en "Me interesa", como el backend: "me interesa" agrega
+  /// la película recomendada; "no me interesa" o retirar un "me interesa" la quita.
+  void _syncInterestWithFeedback(Map<String, dynamic> item, bool? interested) {
+    final rec = item['recommendation'] as Map<String, dynamic>?;
+    if (rec == null) return;
+    final id = rec['tmdb_movie_id'] as int;
+    if (interested == true) {
+      if (!interests.any((i) => i['tmdb_movie_id'] == id)) {
+        interests.insert(0, {
+          'tmdb_movie_id': id,
+          'title': rec['title'],
+          'poster_path': rec['poster_path'],
+          'created_at': _nextTimestamp(),
+        });
+      }
+    } else {
+      interests.removeWhere((i) => i['tmdb_movie_id'] == id);
+    }
+  }
+
   http.Response _feedbackChange(http.Request request, String requestId) {
     if (failFeedback) return _json(500, {'error': 'error interno'});
     final item = requests
@@ -346,12 +435,14 @@ class FakeApi {
     if (request.method == 'PUT') {
       final body = jsonDecode(request.body) as Map<String, dynamic>;
       item['feedback'] = body['interested'];
+      _syncInterestWithFeedback(item, body['interested'] as bool);
       return _json(200, {
         'request_id': requestId,
         'feedback': item['feedback'],
       });
     }
     if (request.method == 'DELETE') {
+      if (item['feedback'] == true) _syncInterestWithFeedback(item, null);
       item['feedback'] = null;
       return http.Response('', 204);
     }

@@ -140,8 +140,8 @@ func TestGroqProvider_Suggest_SendsExpectedRequest(t *testing.T) {
 	if schema["additionalProperties"] != false {
 		t.Errorf("schema.additionalProperties debe ser false, fue %v", schema["additionalProperties"])
 	}
-	if required, _ := schema["required"].([]any); len(required) != 3 {
-		t.Errorf("schema.required debe listar los 3 campos, fue %v", schema["required"])
+	if required, _ := schema["required"].([]any); len(required) != 4 {
+		t.Errorf("schema.required debe listar los 4 campos, fue %v", schema["required"])
 	}
 
 	// Mensajes: system + user, en ese orden.

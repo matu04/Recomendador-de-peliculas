@@ -13,6 +13,10 @@ class RecommendationStatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Una recomendación lista se muestra con su contenido, no con una etiqueta.
+    if (status == RecommendationStatus.completed) {
+      return const SizedBox.shrink();
+    }
     final l10n = AppLocalizations.of(context);
     final (label, color) = switch (status) {
       RecommendationStatus.pending => (
@@ -24,10 +28,7 @@ class RecommendationStatusPill extends StatelessWidget {
         AppColors.primary,
       ),
       RecommendationStatus.retrying => (l10n.statusRetrying, AppColors.warning),
-      RecommendationStatus.completed => (
-        l10n.statusCompleted,
-        AppColors.success,
-      ),
+      RecommendationStatus.completed => ('', AppColors.success),
       RecommendationStatus.failed => (l10n.statusFailed, AppColors.error),
     };
     return Container(

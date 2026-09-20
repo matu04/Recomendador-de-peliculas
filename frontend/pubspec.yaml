@@ -69,6 +69,10 @@ flutter:
   # Genera las clases de localización (es/en) a partir de lib/l10n/*.arb.
   generate: true
 
+  # Identidad de marca de Movienight (logo principal, horizontal e isotipo).
+  assets:
+    - assets/brand/
+
   # To add assets to your application, add an assets section, like this:
   # assets:
   #   - images/a_dot_burr.jpeg

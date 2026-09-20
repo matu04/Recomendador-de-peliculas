@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/toggle_action_button.dart';
 import '../../l10n/app_localizations.dart';
 import 'recommendation_controller.dart';
 
@@ -66,7 +67,10 @@ class FeedbackButtons extends ConsumerWidget {
               visualDensity: VisualDensity.compact,
               isSelected: feedback == o.value,
               icon: Icon(o.icon),
-              selectedIcon: Icon(o.selectedIcon, color: AppColors.primary),
+              selectedIcon: Icon(
+                o.selectedIcon,
+                color: o.value ? AppColors.accent : AppColors.accentDeep,
+              ),
               onPressed: () => _choose(context, ref, o.value),
             ),
         ],
@@ -78,19 +82,16 @@ class FeedbackButtons extends ConsumerWidget {
       runSpacing: AppSpacing.sm,
       children: [
         for (final o in options)
-          feedback == o.value
-              ? FilledButton.tonalIcon(
-                  key: Key('feedback_${o.keySuffix}'),
-                  icon: Icon(o.selectedIcon),
-                  label: Text(o.label),
-                  onPressed: () => _choose(context, ref, o.value),
-                )
-              : OutlinedButton.icon(
-                  key: Key('feedback_${o.keySuffix}'),
-                  icon: Icon(o.icon),
-                  label: Text(o.label),
-                  onPressed: () => _choose(context, ref, o.value),
-                ),
+          ToggleActionButton(
+            key: Key('feedback_${o.keySuffix}'),
+            label: o.label,
+            icon: o.icon,
+            selectedIcon: o.selectedIcon,
+            selected: feedback == o.value,
+            // Interés en naranja; falta de interés en naranja tostado.
+            tone: o.value ? AppColors.accent : AppColors.accentDeep,
+            onPressed: () => _choose(context, ref, o.value),
+          ),
       ],
     );
   }

@@ -1,11 +1,11 @@
 {
-    "name": "Recomendador de películas",
-    "short_name": "Recomendador",
+    "name": "Movienight",
+    "short_name": "Movienight",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#667EEA",
-    "theme_color": "#667EEA",
-    "description": "Recomendador de películas",
+    "background_color": "#0A1929",
+    "theme_color": "#0A1929",
+    "description": "Tu próxima gran película",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

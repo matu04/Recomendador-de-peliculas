@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 func main() {
@@ -233,8 +234,16 @@ type chatRequest struct {
 //	#stubborn -> sugiere SIEMPRE "Blade Runner 2049" (2017), aunque figure como vista,
 //	             favorita o "no me interesa" en el prompt: comprueba que el backend
 //	             excluye por su cuenta, sin depender de que el modelo obedezca.
+//	#forgetful -> ignora la lista de "Me interesa" del prompt (pero respeta favoritas, vistas
+//	             y las ya descartadas): comprueba que el backend excluye por su cuenta las
+//	             películas de interés y pide otra.
 //	#nogenre  -> sugiere "Sin Género" (2018), que TMDB informa sin géneros; si ya se
 //	             descartó (figura entre comillas en el prompt) sugiere una normal.
+//
+// Además imita a un modelo que obedece la petición del usuario cuando nombra una
+// película del catálogo: "quiero ver X" (o solo "X") sugiere X con
+// direct_request=true, "algo parecido a X" sugiere otra distinta y "no quiero X"
+// la evita. Sin una película del catálogo en la petición usa el orden habitual.
 func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	s.count("chat")
 	if !authorized(w, r) {
@@ -275,6 +284,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	title, year := "Película Inexistente Uno", 1901
+	direct := false
 	switch {
 	case strings.Contains(user, "#unknown"):
 	case strings.Contains(user, "#twins"):
@@ -283,11 +293,18 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		title, year = "Blade Runner 2049", 2017
 	case strings.Contains(user, "#nogenre") && !strings.Contains(user, `"Sin Género"`):
 		title, year = "Sin Género", 2018
+	case strings.Contains(user, "#forgetful"):
+		title, year = pickSuggestion(withoutInterestedLine(user))
 	default:
-		title, year = pickSuggestion(user)
+		if t, y, ok := suggestionFromNote(user); ok {
+			title, year, direct = t, y, true
+		} else {
+			title, year = pickSuggestion(user)
+		}
 	}
 	content, _ := json.Marshal(map[string]any{
 		"title": title, "release_year": year, "reasoning": reasoningFor(system, user, title),
+		"direct_request": direct,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": string(content)}, "finish_reason": "stop"}},
@@ -309,14 +326,117 @@ func (s *server) firstTime(behavior, prompt string) bool {
 // pickSuggestion elige la primera candidata cuyo título no figure entre las
 // favoritas del prompt (van entre comillas, una por línea).
 func pickSuggestion(user string) (string, int) {
+	lists := withoutNote(user)
+	note := words(noteOf(user))
 	for _, id := range suggestionOrder {
 		for _, f := range catalog {
-			if f.ID == id && !strings.Contains(user, `"`+f.Title+`"`) {
+			if f.ID == id && !strings.Contains(lists, `"`+f.Title+`"`) && !negatedOrSimilar(note, f.Title) {
 				return f.Title, f.Year
 			}
 		}
 	}
 	return catalog[0].Title, catalog[0].Year
+}
+
+// notePrefix es el encabezado con que el prompt real presenta la petición.
+const notePrefix = "Petición actual del usuario"
+
+// noteOf extrae el texto de la petición del prompt de usuario ("" si no hay).
+func noteOf(user string) string {
+	for _, line := range strings.Split(user, "\n") {
+		if !strings.HasPrefix(line, notePrefix) {
+			continue
+		}
+		if i := strings.Index(line, "): "); i >= 0 {
+			var note string
+			if err := json.Unmarshal([]byte(strings.TrimSpace(line[i+3:])), &note); err == nil {
+				return note
+			}
+		}
+	}
+	return ""
+}
+
+// withoutNote quita del prompt la línea de la petición: el texto del usuario va
+// entre comillas y no debe confundirse con una lista de favoritas.
+func withoutNote(user string) string {
+	var kept []string
+	for _, line := range strings.Split(user, "\n") {
+		if !strings.HasPrefix(line, notePrefix) {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+// withoutInterestedLine quita la línea de películas de interés del prompt.
+func withoutInterestedLine(user string) string {
+	var kept []string
+	for _, line := range strings.Split(user, "\n") {
+		if !strings.HasPrefix(line, "Películas que le interesan") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+// negatedOrSimilar indica si la petición menciona la película precedida de una
+// negación o de "parecido a": en ambos casos un modelo obediente no la sugiere.
+func negatedOrSimilar(note []string, title string) bool {
+	i := indexOfWords(note, words(title))
+	if i < 0 {
+		return false
+	}
+	for _, w := range note[max(0, i-4):i] {
+		switch w {
+		case "no", "sin", "not", "without", "avoid", "evita", "parecido", "parecida", "como", "similar", "like":
+			return true
+		}
+	}
+	return false
+}
+
+func words(text string) []string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(text) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune(' ')
+		}
+	}
+	return strings.Fields(b.String())
+}
+
+func indexOfWords(haystack, needle []string) int {
+	for i := 0; i+len(needle) <= len(haystack); i++ {
+		if strings.Join(haystack[i:i+len(needle)], " ") == strings.Join(needle, " ") {
+			return i
+		}
+	}
+	return -1
+}
+
+// suggestionFromNote imita a un modelo obediente: si la petición nombra una
+// película del catálogo sin negación ni "parecido a", la sugiere. Las películas
+// que figuran entre las favoritas del prompt no se sugieren.
+func suggestionFromNote(user string) (string, int, bool) {
+	note := words(noteOf(user))
+	if len(note) == 0 {
+		return "", 0, false
+	}
+	// Una película solo guardada en "Me interesa" sí puede pedirse de forma
+	// directa; favoritas, vistas y "no me interesa" no.
+	lists := withoutInterestedLine(withoutNote(user))
+	for _, f := range catalog {
+		if indexOfWords(note, words(f.Title)) < 0 || strings.Contains(lists, `"`+f.Title+`"`) {
+			continue
+		}
+		if !negatedOrSimilar(note, f.Title) {
+			return f.Title, f.Year, true
+		}
+	}
+	return "", 0, false
 }
 
 // reasoningFor arma una explicación que deja a la vista lo que llegó al prompt
@@ -325,11 +445,19 @@ func reasoningFor(system, user, title string) string {
 	english := strings.Contains(system, "explica en inglés")
 	var extras []string
 	for _, line := range strings.Split(user, "\n") {
-		for _, prefix := range []string{"Ánimo buscado ahora: ", "Duración buscada: "} {
-			if strings.HasPrefix(line, prefix) {
-				extras = append(extras, strings.TrimPrefix(line, prefix))
+		switch {
+		case strings.HasPrefix(line, "Ánimo buscado ahora"):
+			// "...preferencia permanente): alegre: que deje..." -> "alegre"
+			if i := strings.Index(line, "): "); i >= 0 {
+				label := line[i+3:]
+				extras = append(extras, strings.SplitN(label, ":", 2)[0])
 			}
+		case strings.HasPrefix(line, "Duración buscada: "):
+			extras = append(extras, strings.TrimPrefix(line, "Duración buscada: "))
 		}
+	}
+	if note := noteOf(user); note != "" {
+		extras = append(extras, "petición: "+note)
 	}
 	detail := ""
 	if len(extras) > 0 {

@@ -3,9 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/inline_message.dart';
 import '../../core/widgets/poster_image.dart';
+import '../../core/widgets/toggle_action_button.dart';
 import '../../l10n/app_localizations.dart';
 import '../favorites/favorites_controller.dart';
+import '../interests/interest_toggle_button.dart';
 import '../watched/watched_controls.dart';
 import 'movie.dart';
 import 'movie_detail.dart';
@@ -104,7 +107,10 @@ class MovieDetailView extends ConsumerWidget {
                 body: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(l10n.detailLoadError, key: const Key('detail_error')),
+                    InlineMessage(
+                      l10n.detailLoadError,
+                      key: const Key('detail_error'),
+                    ),
                     const SizedBox(height: AppSpacing.md),
                     OutlinedButton(
                       onPressed: () => ref.invalidate(
@@ -120,7 +126,7 @@ class MovieDetailView extends ConsumerWidget {
                 title: movie.title,
                 posterPath: movie.posterPath ?? posterPath,
                 reasoning: reasoning,
-                detail: movie,
+                meta: _DetailMeta(detail: movie),
                 body: _DetailBody(detail: movie),
               ),
             ),
@@ -139,7 +145,7 @@ class _Layout extends ConsumerWidget {
     required this.posterPath,
     required this.reasoning,
     required this.body,
-    this.detail,
+    this.meta,
   });
 
   final int movieId;
@@ -147,7 +153,9 @@ class _Layout extends ConsumerWidget {
   final String? posterPath;
   final String? reasoning;
   final Widget body;
-  final MovieDetail? detail;
+
+  /// Año, duración y géneros: van justo bajo el título, antes de la sinopsis.
+  final Widget? meta;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -156,60 +164,88 @@ class _Layout extends ConsumerWidget {
     final favorites = ref.watch(favoritesControllerProvider).value ?? const [];
     final isFavorite = favorites.any((f) => f.tmdbMovieId == movieId);
 
+    final movie = Movie(id: movieId, title: title, posterPath: posterPath);
     final info = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(title, key: const Key('detail_title'), style: text.headlineMedium),
-        const SizedBox(height: AppSpacing.md),
+        if (meta != null) ...[const SizedBox(height: AppSpacing.md), meta!],
         if (reasoning != null) ...[
+          const SizedBox(height: AppSpacing.lg),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(AppSpacing.lg),
             decoration: BoxDecoration(
-              color: AppColors.background.withValues(alpha: 0.5),
+              color: AppColors.background.withValues(alpha: 0.6),
               borderRadius: BorderRadius.circular(AppRadius.md),
               border: const Border(
-                left: BorderSide(color: AppColors.primary, width: 3),
+                left: BorderSide(color: AppColors.accent, width: 3),
               ),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(l10n.recoWhyTitle, style: text.titleSmall),
+                Text(
+                  l10n.recoWhyTitle,
+                  style: text.titleSmall?.copyWith(color: AppColors.accent),
+                ),
                 const SizedBox(height: AppSpacing.xs),
                 Text(reasoning!, key: const Key('detail_reasoning')),
               ],
             ),
           ),
-          const SizedBox(height: AppSpacing.lg),
         ],
+        const SizedBox(height: AppSpacing.lg),
         body,
         const SizedBox(height: AppSpacing.xl),
-        OutlinedButton.icon(
-          key: const Key('detail_favorite_button'),
-          icon: Icon(isFavorite ? Icons.favorite : Icons.favorite_border),
-          label: Text(
-            isFavorite ? l10n.detailRemoveFavorite : l10n.detailAddFavorite,
+        // Tus acciones sobre la película, agrupadas y con su estado visible.
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          decoration: BoxDecoration(
+            color: AppColors.background.withValues(alpha: 0.5),
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: AppColors.border),
           ),
-          onPressed: () async {
-            final controller = ref.read(favoritesControllerProvider.notifier);
-            final messenger = ScaffoldMessenger.of(context);
-            try {
-              await (isFavorite
-                  ? controller.remove(movieId)
-                  : controller.add(
-                      Movie(id: movieId, title: title, posterPath: posterPath),
-                    ));
-            } on Object {
-              messenger.showSnackBar(
-                SnackBar(content: Text(l10n.favoriteChangeError)),
-              );
-            }
-          },
-        ),
-        const SizedBox(height: AppSpacing.md),
-        WatchedControls(
-          movie: Movie(id: movieId, title: title, posterPath: posterPath),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: AppSpacing.md,
+                runSpacing: AppSpacing.md,
+                children: [
+                  ToggleActionButton(
+                    key: const Key('detail_favorite_button'),
+                    icon: Icons.favorite_border_rounded,
+                    selectedIcon: Icons.favorite_rounded,
+                    selected: isFavorite,
+                    label: isFavorite
+                        ? l10n.detailRemoveFavorite
+                        : l10n.detailAddFavorite,
+                    onPressed: () async {
+                      final controller = ref.read(
+                        favoritesControllerProvider.notifier,
+                      );
+                      final messenger = ScaffoldMessenger.of(context);
+                      try {
+                        await (isFavorite
+                            ? controller.remove(movieId)
+                            : controller.add(movie));
+                      } on Object {
+                        messenger.showSnackBar(
+                          SnackBar(content: Text(l10n.favoriteChangeError)),
+                        );
+                      }
+                    },
+                  ),
+                  WatchedToggleButton(movie: movie),
+                  InterestToggleButton(movie: movie),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              RatingControl(movie: movie),
+            ],
+          ),
         ),
       ],
     );
@@ -217,8 +253,13 @@ class _Layout extends ConsumerWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final poster = SizedBox(
-          width: 220,
-          child: PosterImage(posterPath: posterPath, size: PosterSize.w500),
+          width: 240,
+          child: PosterImage(
+            posterPath: posterPath,
+            size: PosterSize.w500,
+            elevated: true,
+            border: const BorderSide(color: AppColors.border),
+          ),
         );
         if (constraints.maxWidth < 560) {
           return Column(
@@ -243,8 +284,9 @@ class _Layout extends ConsumerWidget {
   }
 }
 
-class _DetailBody extends StatelessWidget {
-  const _DetailBody({required this.detail});
+/// Año, duración y géneros de la película.
+class _DetailMeta extends StatelessWidget {
+  const _DetailMeta({required this.detail});
 
   final MovieDetail detail;
 
@@ -257,15 +299,11 @@ class _DetailBody extends StatelessWidget {
         : l10n.detailRuntime(hours, minutes);
   }
 
-  Future<void> _open(Uri uri) =>
-      launchUrl(uri, mode: LaunchMode.externalApplication);
-
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final text = Theme.of(context).textTheme;
     final meta = [?detail.year, ?_runtime(l10n)].join(' · ');
-    final key = detail.trailerKey;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -274,7 +312,7 @@ class _DetailBody extends StatelessWidget {
           Text(
             meta,
             key: const Key('detail_meta'),
-            style: text.bodyMedium?.copyWith(color: AppColors.textSecondary),
+            style: text.bodyLarge?.copyWith(color: AppColors.textSecondary),
           ),
         if (detail.genres.isNotEmpty) ...[
           const SizedBox(height: AppSpacing.md),
@@ -286,12 +324,35 @@ class _DetailBody extends StatelessWidget {
             ],
           ),
         ],
-        const SizedBox(height: AppSpacing.lg),
+      ],
+    );
+  }
+}
+
+/// Sinopsis y acceso al tráiler oficial (o el aviso de que no hay).
+class _DetailBody extends StatelessWidget {
+  const _DetailBody({required this.detail});
+
+  final MovieDetail detail;
+
+  Future<void> _open(Uri uri) =>
+      launchUrl(uri, mode: LaunchMode.externalApplication);
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final text = Theme.of(context).textTheme;
+    final key = detail.trailerKey;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
         Text(l10n.detailOverviewTitle, style: text.titleMedium),
         const SizedBox(height: AppSpacing.xs),
         Text(
           detail.overview.isEmpty ? l10n.detailNoOverview : detail.overview,
           key: const Key('detail_overview'),
+          style: text.bodyLarge,
         ),
         const SizedBox(height: AppSpacing.lg),
         if (key != null)

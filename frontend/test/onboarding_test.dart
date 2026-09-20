@@ -16,6 +16,13 @@ Future<void> _saveGenresStep(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// Si el botón de continuar del paso de favoritas está habilitado.
+bool _finishEnabled(WidgetTester tester) =>
+    tester
+        .widget<FilledButton>(find.byKey(const Key('finish_button')))
+        .onPressed !=
+    null;
+
 void main() {
   testWidgets('un usuario nuevo empieza en el paso de géneros', (tester) async {
     await pumpApp(tester, FakeApi());
@@ -245,24 +252,26 @@ void main() {
       await pumpApp(tester, api);
       await login(tester);
       expect(find.text('0 de 5 favoritas'), findsOneWidget);
-      expect(find.byKey(const Key('finish_button')), findsNothing);
+      // La acción de continuar está a la vista desde el inicio, pero deshabilitada.
+      expect(_finishEnabled(tester), isFalse);
 
       await _pickFavorites(tester, [603, 27205, 157336, 155]);
       expect(find.text('4 de 5 favoritas'), findsOneWidget);
-      expect(find.byKey(const Key('finish_button')), findsNothing);
+      expect(_finishEnabled(tester), isFalse);
       expect(api.bodies['PUT /api/v1/likes/603'], {
         'title': 'The Matrix',
         'poster_path': null,
       });
 
       await _pickFavorites(tester, [335984]);
-      expect(find.text('5 de 5 favoritas'), findsOneWidget);
+      // Con el mínimo cumplido no hay tope: se muestra el total.
+      expect(find.text('5 favoritas'), findsOneWidget);
       expect(
         find.text('¡Listo! Ya puedes pedir recomendaciones.'),
         findsOneWidget,
       );
       expect(api.likes.length, 5);
-      expect(find.byKey(const Key('finish_button')), findsOneWidget);
+      expect(_finishEnabled(tester), isTrue);
     },
   );
 

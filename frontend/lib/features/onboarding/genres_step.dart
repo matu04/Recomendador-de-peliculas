@@ -4,12 +4,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/api/api_client.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/inline_message.dart';
 import '../../l10n/app_localizations.dart';
 import '../me/me_controller.dart';
 import '../movies/movie.dart';
 import '../movies/movies_repository.dart';
 import '../preferences/preferences.dart';
 import '../preferences/preferences_repository.dart';
+import 'onboarding_step_header.dart';
 
 /// Paso 1: géneros que gustan, géneros a evitar y descripción libre opcional.
 class GenresStep extends ConsumerStatefulWidget {
@@ -138,20 +140,23 @@ class _GenresStepState extends ConsumerState<GenresStep> {
       return const Center(child: CircularProgressIndicator());
     }
 
-    final text = Theme.of(context).textTheme;
     return ListView(
-      padding: const EdgeInsets.all(AppSpacing.xl),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: AppSpacing.xl,
+      ),
       children: [
-        Text(
-          l10n.onboardingStepLabel(1, 2),
-          style: text.labelLarge?.copyWith(color: AppColors.primary),
-        ),
-        const SizedBox(height: AppSpacing.lg),
+        const OnboardingStepHeader(step: 1),
+        const SizedBox(height: AppSpacing.xl),
         AppCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(l10n.genresPreferredTitle, style: text.titleMedium),
+              _ChipsTitle(
+                icon: Icons.thumb_up_alt_outlined,
+                color: AppColors.accent,
+                title: l10n.genresPreferredTitle,
+              ),
               const SizedBox(height: AppSpacing.md),
               _GenreChips(
                 genres: genres.requireValue,
@@ -161,9 +166,16 @@ class _GenresStepState extends ConsumerState<GenresStep> {
                 onChanged: (id, selected) => _toggle(_favorite, id, selected),
               ),
               const SizedBox(height: AppSpacing.xl),
-              Text(l10n.genresAvoidedTitle, style: text.titleMedium),
+              const Divider(),
+              const SizedBox(height: AppSpacing.xl),
+              _ChipsTitle(
+                icon: Icons.block_rounded,
+                color: AppColors.accentDeep,
+                title: l10n.genresAvoidedTitle,
+              ),
               const SizedBox(height: AppSpacing.md),
               _GenreChips(
+                avoid: true,
                 genres: genres.requireValue,
                 selected: _avoided,
                 blocked: _favorite,
@@ -183,16 +195,13 @@ class _GenresStepState extends ConsumerState<GenresStep> {
             decoration: InputDecoration(
               labelText: l10n.genresDescriptionLabel,
               hintText: l10n.genresDescriptionHint,
+              alignLabelWithHint: true,
             ),
           ),
         ),
         if (_error != null) ...[
           const SizedBox(height: AppSpacing.sm),
-          Text(
-            _error!,
-            key: const Key('genres_error'),
-            style: const TextStyle(color: AppColors.error),
-          ),
+          InlineMessage(_error!, key: const Key('genres_error')),
         ],
         const SizedBox(height: AppSpacing.xl),
         FilledButton(
@@ -204,7 +213,7 @@ class _GenresStepState extends ConsumerState<GenresStep> {
                   width: 20,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
-                    color: Colors.white,
+                    color: AppColors.onAccent,
                   ),
                 )
               : Text(l10n.saveAndContinue),
@@ -220,8 +229,36 @@ class _GenresStepState extends ConsumerState<GenresStep> {
   }
 }
 
+/// Título de una lista de géneros con un icono que anticipa su significado.
+class _ChipsTitle extends StatelessWidget {
+  const _ChipsTitle({
+    required this.icon,
+    required this.color,
+    required this.title,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Icon(icon, size: 20, color: color),
+        const SizedBox(width: AppSpacing.sm),
+        Expanded(
+          child: Text(title, style: Theme.of(context).textTheme.titleMedium),
+        ),
+      ],
+    );
+  }
+}
+
 /// Un género no puede ser a la vez preferido y a evitar: los que están en la
-/// otra lista quedan deshabilitados (el backend también lo rechaza).
+/// otra lista quedan deshabilitados (el backend también lo rechaza). Los
+/// preferidos se marcan en naranja con una marca; los que se evitan, en naranja
+/// tostado con un icono de prohibido, para no confundir una lista con la otra.
 class _GenreChips extends StatelessWidget {
   const _GenreChips({
     required this.genres,
@@ -229,6 +266,7 @@ class _GenreChips extends StatelessWidget {
     required this.blocked,
     required this.keyPrefix,
     required this.onChanged,
+    this.avoid = false,
   });
 
   final List<Genre> genres;
@@ -236,23 +274,51 @@ class _GenreChips extends StatelessWidget {
   final Set<int> blocked;
   final String keyPrefix;
   final void Function(int id, bool selected) onChanged;
+  final bool avoid;
 
   @override
   Widget build(BuildContext context) {
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
+    final chips = Wrap(
+      spacing: AppSpacing.sm,
+      runSpacing: AppSpacing.sm,
       children: [
         for (final genre in genres)
           FilterChip(
             key: Key('${keyPrefix}_${genre.id}'),
             label: Text(genre.name),
             selected: selected.contains(genre.id),
+            showCheckmark: !avoid,
+            avatar: avoid && selected.contains(genre.id)
+                ? const Icon(Icons.block_rounded, size: 16)
+                : null,
             onSelected: blocked.contains(genre.id)
                 ? null
                 : (value) => onChanged(genre.id, value),
           ),
       ],
+    );
+    if (!avoid) return chips;
+
+    final theme = Theme.of(context);
+    return Theme(
+      data: theme.copyWith(
+        chipTheme: theme.chipTheme.copyWith(
+          color: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? AppColors.accentDeep.withValues(alpha: 0.28)
+                : states.contains(WidgetState.disabled)
+                ? AppColors.surface
+                : AppColors.background,
+          ),
+          side: WidgetStateBorderSide.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? const BorderSide(color: AppColors.accentDeep, width: 1.5)
+                : const BorderSide(color: AppColors.border),
+          ),
+          iconTheme: const IconThemeData(color: AppColors.cream),
+        ),
+      ),
+      child: chips,
     );
   }
 }

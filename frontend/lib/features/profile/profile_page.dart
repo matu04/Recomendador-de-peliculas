@@ -27,43 +27,46 @@ class ProfilePage extends ConsumerWidget {
         children: [
           _ProfileHeader(name: name, favoritesCount: me?.favoritesCount),
           const SizedBox(height: AppSpacing.xl),
+          const PreferencesSection(),
+          const SizedBox(height: AppSpacing.xl),
+          const FavoritesSection(),
+          const SizedBox(height: AppSpacing.xl),
+          // Vistas y "Me interesa": lado a lado en pantallas anchas; cada una con su
+          // propia paginación. El historial de recomendaciones va debajo.
           LayoutBuilder(
             builder: (context, constraints) {
-              const left = [
-                PreferencesSection(),
-                SizedBox(height: AppSpacing.lg),
-                FavoritesSection(),
-              ];
-              const right = [
-                HistorySection(),
-                SizedBox(height: AppSpacing.lg),
-                WatchedSection(),
-              ];
               if (constraints.maxWidth < 900) {
                 return const Column(
                   children: [
-                    ...left,
-                    SizedBox(height: AppSpacing.lg),
-                    ...right,
+                    WatchedSection(),
+                    SizedBox(height: AppSpacing.xl),
+                    InterestsSection(),
                   ],
                 );
               }
-              return const Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: Column(children: left)),
-                  SizedBox(width: AppSpacing.lg),
-                  Expanded(child: Column(children: right)),
-                ],
+              // Mismo alto visual: ambas tarjetas se estiran a la más alta.
+              return const IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: WatchedSection()),
+                    SizedBox(width: AppSpacing.xl),
+                    Expanded(child: InterestsSection()),
+                  ],
+                ),
               );
             },
           ),
+          const SizedBox(height: AppSpacing.xl),
+          const HistorySection(),
         ],
       ),
     );
   }
 }
 
+/// Cabecera personal: foto circular, nombre visible y acciones. En pantallas
+/// angostas las acciones pasan debajo para que el nombre tenga espacio.
 class _ProfileHeader extends StatelessWidget {
   const _ProfileHeader({required this.name, required this.favoritesCount});
 
@@ -78,51 +81,97 @@ class _ProfileHeader extends StatelessWidget {
     return AppCard(
       key: const Key('profile_header'),
       elevated: true,
-      child: Row(
-        children: [
-          Tooltip(
+      padding: const EdgeInsets.all(AppSpacing.xl),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final narrow = constraints.maxWidth < 520;
+
+          final avatar = Tooltip(
             message: l10n.profileEditTooltip,
             child: InkWell(
               key: const Key('profile_avatar'),
               customBorder: const CircleBorder(),
               onTap: () => showEditProfileDialog(context),
-              child: UserAvatar(name: name, radius: 34),
-            ),
-          ),
-          const SizedBox(width: AppSpacing.lg),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  key: const Key('profile_username'),
-                  style: text.headlineSmall,
-                  overflow: TextOverflow.ellipsis,
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: AppColors.accent, width: 2),
                 ),
-                if (favoritesCount != null)
-                  Text(
-                    l10n.profileStats(favoritesCount!),
-                    style: text.bodyMedium?.copyWith(
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-              ],
+                child: UserAvatar(name: name, radius: narrow ? 36 : 46),
+              ),
             ),
-          ),
-          IconButton(
+          );
+
+          final identity = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                name,
+                key: const Key('profile_username'),
+                style: text.headlineMedium,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (favoritesCount != null) ...[
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  l10n.profileStats(favoritesCount!),
+                  style: text.bodyLarge?.copyWith(
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ],
+            ],
+          );
+
+          final edit = OutlinedButton.icon(
             key: const Key('profile_edit_button'),
-            tooltip: l10n.profileEditTooltip,
-            icon: const Icon(Icons.edit_outlined),
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            label: Text(l10n.profileEdit),
             onPressed: () => showEditProfileDialog(context),
-          ),
-          IconButton(
+          );
+          final settings = IconButton.outlined(
             key: const Key('profile_settings_button'),
             tooltip: l10n.profileSettingsTooltip,
             icon: const Icon(Icons.settings_outlined),
             onPressed: () => showSettingsSheet(context),
-          ),
-        ],
+          );
+
+          if (narrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    avatar,
+                    const SizedBox(width: AppSpacing.lg),
+                    Expanded(child: identity),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.lg),
+                Row(
+                  children: [
+                    Expanded(child: edit),
+                    const SizedBox(width: AppSpacing.sm),
+                    settings,
+                  ],
+                ),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              avatar,
+              const SizedBox(width: AppSpacing.xl),
+              Expanded(child: identity),
+              const SizedBox(width: AppSpacing.lg),
+              edit,
+              const SizedBox(width: AppSpacing.sm),
+              settings,
+            ],
+          );
+        },
       ),
     );
   }

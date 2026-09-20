@@ -10,6 +10,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"backend/internal/auth"
+	"backend/internal/interests"
 	"backend/internal/likes"
 	"backend/internal/movies"
 	"backend/internal/profile"
@@ -71,6 +72,8 @@ func main() {
 
 	watchedService := watched.NewService(watched.NewRepository(pool))
 
+	interestService := interests.NewService(interests.NewRepository(pool))
+
 	recommendationRepo := recommendations.NewRepository(pool)
 	recommendationQueue := recommendations.NewRedisQueue(rdb)
 	recommendationService := recommendations.NewService(
@@ -109,6 +112,9 @@ func main() {
 	mux.Handle("PUT /api/v1/watched/{tmdb_movie_id}", requireAuth(watched.MarkWatchedHandler(watchedService)))
 	mux.Handle("DELETE /api/v1/watched/{tmdb_movie_id}", requireAuth(watched.UnwatchHandler(watchedService)))
 	mux.Handle("DELETE /api/v1/watched/{tmdb_movie_id}/rating", requireAuth(watched.ClearRatingHandler(watchedService)))
+	mux.Handle("GET /api/v1/interests", requireAuth(interests.ListHandler(interestService)))
+	mux.Handle("PUT /api/v1/interests/{tmdb_movie_id}", requireAuth(interests.AddHandler(interestService)))
+	mux.Handle("DELETE /api/v1/interests/{tmdb_movie_id}", requireAuth(interests.RemoveHandler(interestService)))
 	mux.Handle("PUT /api/v1/recommendations/{request_id}/feedback", requireAuth(recommendations.SetFeedbackHandler(recommendationService)))
 	mux.Handle("DELETE /api/v1/recommendations/{request_id}/feedback", requireAuth(recommendations.ClearFeedbackHandler(recommendationService)))
 	mux.Handle("POST /api/v1/recommendations", requireAuth(recommendations.CreateRequestHandler(recommendationService)))

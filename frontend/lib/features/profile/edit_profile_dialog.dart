@@ -153,7 +153,7 @@ class _EditProfileDialogState extends ConsumerState<EditProfileDialog> {
                 alignment: WrapAlignment.center,
                 spacing: AppSpacing.sm,
                 children: [
-                  FilledButton.tonalIcon(
+                  OutlinedButton.icon(
                     key: const Key('avatar_upload_button'),
                     onPressed: _busy ? null : _pickPhoto,
                     icon: const Icon(Icons.photo_camera_outlined),

@@ -25,17 +25,27 @@ class PosterImage extends StatelessWidget {
     required this.posterPath,
     this.size = PosterSize.w342,
     this.radius = AppRadius.md,
+    this.border,
+    this.elevated = false,
   });
 
   final String? posterPath;
   final PosterSize size;
   final double radius;
 
+  /// Borde dibujado sobre el póster (no ocupa espacio propio: el póster no se
+  /// encoge). Sirve para marcar selección o dar contorno sobre fondos oscuros.
+  final BorderSide? border;
+
+  /// Sombra profunda para pósters protagonistas (resultado, ficha).
+  final bool elevated;
+
   @override
   Widget build(BuildContext context) {
     final url = posterUrl(posterPath, size);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
+    final borderRadius = BorderRadius.circular(radius);
+    final poster = ClipRRect(
+      borderRadius: borderRadius,
       child: AspectRatio(
         aspectRatio: 2 / 3,
         child: url == null
@@ -48,6 +58,28 @@ class PosterImage extends StatelessWidget {
                 errorBuilder: (context, error, stack) =>
                     const _PosterPlaceholder(),
               ),
+      ),
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: borderRadius,
+        boxShadow: elevated
+            ? [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  blurRadius: 24,
+                  offset: const Offset(0, 10),
+                ),
+              ]
+            : null,
+      ),
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: borderRadius,
+          border: Border.fromBorderSide(border ?? BorderSide.none),
+        ),
+        child: poster,
       ),
     );
   }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/toggle_action_button.dart';
 import '../../l10n/app_localizations.dart';
 import '../movies/movie.dart';
 import 'star_rating.dart';
@@ -64,11 +65,45 @@ Future<void> confirmAndUnwatch(
   );
 }
 
-/// Controles de vista y puntuación de la ficha de una película: marcar o quitar
-/// de vistas, puntuar de 1 a 5 (lo que la marca como vista) y quitar solo la
-/// puntuación.
-class WatchedControls extends ConsumerWidget {
-  const WatchedControls({super.key, required this.movie});
+/// Alternar "vista" en la ficha de una película. Marcarla es inmediato; quitarla
+/// avisa si tiene puntuación (se elimina con ella).
+class WatchedToggleButton extends ConsumerWidget {
+  const WatchedToggleButton({super.key, required this.movie});
+
+  final Movie movie;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final watched = (ref.watch(watchedControllerProvider).value ?? const [])
+        .where((w) => w.tmdbMovieId == movie.id)
+        .firstOrNull;
+    final controller = ref.read(watchedControllerProvider.notifier);
+
+    return ToggleActionButton(
+      key: const Key('detail_watched_button'),
+      icon: Icons.visibility_outlined,
+      selectedIcon: Icons.visibility_rounded,
+      selected: watched != null,
+      label: watched == null
+          ? l10n.detailMarkWatched
+          : l10n.detailRemoveWatched,
+      onPressed: () => watched == null
+          ? runWatchedChange(context, () => controller.markWatched(movie))
+          : confirmAndUnwatch(
+              context,
+              ref,
+              movieId: movie.id,
+              hasRating: watched.rating != null,
+            ),
+    );
+  }
+}
+
+/// Puntuación de 1 a 5 estrellas de la ficha (lo que además marca la película
+/// como vista) y la opción de quitar solo la puntuación.
+class RatingControl extends ConsumerWidget {
+  const RatingControl({super.key, required this.movie});
 
   final Movie movie;
 
@@ -84,27 +119,8 @@ class WatchedControls extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        OutlinedButton.icon(
-          key: const Key('detail_watched_button'),
-          icon: Icon(
-            watched == null
-                ? Icons.visibility_outlined
-                : Icons.visibility_off_outlined,
-          ),
-          label: Text(
-            watched == null ? l10n.detailMarkWatched : l10n.detailRemoveWatched,
-          ),
-          onPressed: () => watched == null
-              ? runWatchedChange(context, () => controller.markWatched(movie))
-              : confirmAndUnwatch(
-                  context,
-                  ref,
-                  movieId: movie.id,
-                  hasRating: watched.rating != null,
-                ),
-        ),
-        const SizedBox(height: AppSpacing.md),
         Text(l10n.detailYourRating, style: text.titleSmall),
+        const SizedBox(height: AppSpacing.xs),
         Wrap(
           crossAxisAlignment: WrapCrossAlignment.center,
           spacing: AppSpacing.sm,

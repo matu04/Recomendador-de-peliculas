@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"backend/internal/interests"
 	"backend/internal/likes"
 	"backend/internal/movies"
 	"backend/internal/profile"
@@ -74,6 +75,7 @@ func main() {
 		Queue:       recommendations.NewRedisQueue(rdb),
 		Likes:       likes.NewRepository(pool),
 		Watched:     watched.NewRepository(pool),
+		Interests:   interests.NewRepository(pool),
 		Feedback:    recommendationRepo,
 		Preferences: profile.NewRepository(pool),
 		Genres:      movies.NewService(tmdb).WithGenreCache(movies.NewRedisGenreCache(rdb)),

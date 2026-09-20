@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api/api_client.dart';
 import '../auth/auth_controller.dart';
+import '../interests/interests_controller.dart';
 import '../me/me_controller.dart';
 import 'recommendation.dart';
 import 'recommendations_repository.dart';
@@ -181,6 +182,8 @@ class RecommendationController extends Notifier<RecommendationFlow> {
       state = state.copyWith(request: current.withFeedback(interested));
     }
     ref.invalidate(recommendationHistoryProvider);
+    // El backend refleja "me interesa" en la colección "Me interesa".
+    ref.invalidate(interestsControllerProvider);
   }
 
   /// Descarta el resultado (o el error) y vuelve al formulario.

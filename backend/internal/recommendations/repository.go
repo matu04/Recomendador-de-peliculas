@@ -309,9 +309,20 @@ func scanRequestView(row rowScanner) (RequestView, error) {
 // SetFeedback guarda o cambia la opinión del usuario sobre la recomendación de
 // la solicitud. La propia sentencia exige que la solicitud sea del usuario y
 // esté COMPLETED: si no lo es no inserta nada y devuelve ok=false. No toca la
-// solicitud ni la recomendación, solo recommendation_feedback.
+// solicitud ni la recomendación.
+//
+// La opinión se refleja en la colección "Me interesa" (movie_interests), en la
+// misma transacción: "me interesa" agrega la película (sin alterar la fecha si ya
+// estaba) y "no me interesa" la quita. Así la colección y el feedback nunca se
+// contradicen.
 func (r *Repository) SetFeedback(ctx context.Context, requestID, userID uuid.UUID, interested bool) (bool, error) {
-	tag, err := r.pool.Exec(ctx,
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // tras Commit es un no-op
+
+	tag, err := tx.Exec(ctx,
 		`INSERT INTO recommendation_feedback (recommendation_id, is_positive)
 		 SELECT rec.id, $3
 		 FROM recommendations rec
@@ -324,17 +335,55 @@ func (r *Repository) SetFeedback(ctx context.Context, requestID, userID uuid.UUI
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() > 0, nil
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+
+	if interested {
+		_, err = tx.Exec(ctx,
+			`INSERT INTO movie_interests (user_id, tmdb_movie_id, title, poster_path)
+			 SELECT r.user_id, rec.tmdb_movie_id, rec.title, rec.poster_path
+			 FROM recommendations rec
+			 JOIN recommendation_requests r ON r.id = rec.request_id
+			 WHERE r.id = $1
+			 ON CONFLICT (user_id, tmdb_movie_id) DO NOTHING`,
+			requestID,
+		)
+	} else {
+		_, err = tx.Exec(ctx,
+			`DELETE FROM movie_interests mi
+			 USING recommendations rec, recommendation_requests r
+			 WHERE rec.request_id = r.id AND r.id = $1
+			   AND mi.user_id = r.user_id AND mi.tmdb_movie_id = rec.tmdb_movie_id`,
+			requestID,
+		)
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ClearFeedback retira la opinión. Idempotente: sin feedback no hace nada. Solo
-// alcanza recomendaciones de solicitudes del usuario.
+// alcanza recomendaciones de solicitudes del usuario. Si la opinión retirada era
+// "me interesa", la película también sale de la colección "Me interesa" (una sola
+// sentencia, atómica); si era "no me interesa", la colección no se toca.
 func (r *Repository) ClearFeedback(ctx context.Context, requestID, userID uuid.UUID) error {
 	_, err := r.pool.Exec(ctx,
-		`DELETE FROM recommendation_feedback fb
-		 USING recommendations rec, recommendation_requests r
-		 WHERE fb.recommendation_id = rec.id AND rec.request_id = r.id
-		   AND r.id = $1 AND r.user_id = $2`,
+		`WITH removed AS (
+		     DELETE FROM recommendation_feedback fb
+		     USING recommendations rec, recommendation_requests r
+		     WHERE fb.recommendation_id = rec.id AND rec.request_id = r.id
+		       AND r.id = $1 AND r.user_id = $2
+		     RETURNING fb.is_positive, rec.tmdb_movie_id, r.user_id
+		 )
+		 DELETE FROM movie_interests mi
+		 USING removed
+		 WHERE removed.is_positive
+		   AND mi.user_id = removed.user_id AND mi.tmdb_movie_id = removed.tmdb_movie_id`,
 		requestID, userID,
 	)
 	return err

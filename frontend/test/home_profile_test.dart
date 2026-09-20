@@ -211,7 +211,8 @@ void main() {
 
         expect(find.byKey(const Key('history_req-2')), findsOneWidget);
         expect(find.byKey(const Key('status_pill_failed')), findsOneWidget);
-        expect(find.byKey(const Key('status_pill_completed')), findsOneWidget);
+        // Una recomendación completada no lleva etiqueta de estado.
+        expect(find.byKey(const Key('status_pill_completed')), findsNothing);
         expect(
           find.descendant(
             of: find.byKey(const Key('history_req-1')),

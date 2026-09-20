@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/accent_button.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/inline_message.dart';
 import '../../l10n/app_localizations.dart';
 import 'recommendation.dart';
 import 'recommendation_controller.dart';
@@ -19,13 +20,19 @@ class RecommendationForm extends ConsumerStatefulWidget {
 
 class _RecommendationFormState extends ConsumerState<RecommendationForm> {
   static const _maxNote = 300;
+  // Estados de ánimo: la experiencia que se quiere tener al ver la película (no
+  // géneros). Son los valores que valida el backend.
   static const _moods = [
-    'fun',
-    'tense',
-    'emotional',
-    'thoughtful',
+    'happy',
+    'sad',
+    'romantic',
+    'nostalgic',
     'relaxed',
     'adventurous',
+    'reflective',
+    'laugh',
+    'thrill',
+    'scare',
   ];
 
   final _note = TextEditingController();
@@ -39,12 +46,16 @@ class _RecommendationFormState extends ConsumerState<RecommendationForm> {
   }
 
   String _moodLabel(AppLocalizations l10n, String mood) => switch (mood) {
-    'fun' => l10n.moodFun,
-    'tense' => l10n.moodTense,
-    'emotional' => l10n.moodEmotional,
-    'thoughtful' => l10n.moodThoughtful,
+    'happy' => l10n.moodHappy,
+    'sad' => l10n.moodSad,
+    'romantic' => l10n.moodRomantic,
+    'nostalgic' => l10n.moodNostalgic,
     'relaxed' => l10n.moodRelaxed,
-    _ => l10n.moodAdventurous,
+    'adventurous' => l10n.moodAdventurous,
+    'reflective' => l10n.moodReflective,
+    'laugh' => l10n.moodLaugh,
+    'thrill' => l10n.moodThrill,
+    _ => l10n.moodScare,
   };
 
   void _submit() {
@@ -74,107 +85,173 @@ class _RecommendationFormState extends ConsumerState<RecommendationForm> {
       RecommendationError.generic => l10n.errorUnknown,
     };
 
+    final moodPicker = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(l10n.recoMoodLabel, style: text.titleSmall),
+        const SizedBox(height: AppSpacing.md),
+        Wrap(
+          spacing: AppSpacing.sm,
+          // Las filas ya miden 48 de alto por el área táctil de cada chip: sin
+          // separación extra los diez ánimos quedan compactos.
+          runSpacing: 0,
+          children: [
+            for (final mood in _moods)
+              ChoiceChip(
+                key: Key('mood_chip_$mood'),
+                label: Text(_moodLabel(l10n, mood)),
+                selected: _mood == mood,
+                showCheckmark: false,
+                onSelected: (selected) =>
+                    setState(() => _mood = selected ? mood : null),
+              ),
+          ],
+        ),
+      ],
+    );
+
+    final durationPicker = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(l10n.recoDurationLabel, style: text.titleSmall),
+        const SizedBox(height: AppSpacing.md),
+        SegmentedButton<String>(
+          key: const Key('duration_selector'),
+          // Ocupa todo el ancho: en móvil los tres segmentos se reparten igual.
+          expandedInsets: EdgeInsets.zero,
+          emptySelectionAllowed: true,
+          showSelectedIcon: false,
+          selected: {?_duration},
+          onSelectionChanged: (selection) => setState(
+            () => _duration = selection.isEmpty ? null : selection.first,
+          ),
+          segments: [
+            ButtonSegment(
+              value: 'short',
+              label: _DurationLabel(l10n.durationShort, l10n.durationShortHint),
+            ),
+            ButtonSegment(
+              value: 'medium',
+              label: _DurationLabel(
+                l10n.durationMedium,
+                l10n.durationMediumHint,
+              ),
+            ),
+            ButtonSegment(
+              value: 'long',
+              label: _DurationLabel(l10n.durationLong, l10n.durationLongHint),
+            ),
+          ],
+        ),
+      ],
+    );
+
+    final noteField = TextField(
+      key: const Key('reco_note_field'),
+      controller: _note,
+      maxLength: _maxNote,
+      maxLines: 4,
+      decoration: InputDecoration(
+        labelText: l10n.recoNoteLabel,
+        hintText: l10n.recoNoteHint,
+        alignLabelWithHint: true,
+      ),
+    );
+
     return AppCard(
       key: const Key('recommendation_form'),
       elevated: true,
-      gradient: const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [Color(0xFF173149), Color(0xFF102437)],
-      ),
+      highlight: true,
+      padding: const EdgeInsets.all(AppSpacing.xl),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Icon(Icons.auto_awesome, color: AppColors.accent),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(child: Text(l10n.recoTitle, style: text.headlineSmall)),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            l10n.recoSubtitle,
-            style: text.bodyMedium?.copyWith(color: AppColors.textSecondary),
-          ),
-          const SizedBox(height: AppSpacing.xl),
-          Text(l10n.recoMoodLabel, style: text.titleSmall),
-          const SizedBox(height: AppSpacing.sm),
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.sm,
-            children: [
-              for (final mood in _moods)
-                ChoiceChip(
-                  key: Key('mood_chip_$mood'),
-                  label: Text(_moodLabel(l10n, mood)),
-                  selected: _mood == mood,
-                  onSelected: (selected) =>
-                      setState(() => _mood = selected ? mood : null),
+              Container(
+                padding: const EdgeInsets.all(AppSpacing.md),
+                decoration: BoxDecoration(
+                  color: AppColors.accent,
+                  borderRadius: BorderRadius.circular(AppRadius.md),
                 ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.xl),
-          Text(l10n.recoDurationLabel, style: text.titleSmall),
-          const SizedBox(height: AppSpacing.sm),
-          SegmentedButton<String>(
-            key: const Key('duration_selector'),
-            emptySelectionAllowed: true,
-            showSelectedIcon: false,
-            selected: {?_duration},
-            onSelectionChanged: (selection) => setState(
-              () => _duration = selection.isEmpty ? null : selection.first,
-            ),
-            segments: [
-              ButtonSegment(
-                value: 'short',
-                label: _DurationLabel(
-                  l10n.durationShort,
-                  l10n.durationShortHint,
+                child: const Icon(
+                  Icons.auto_awesome_rounded,
+                  color: AppColors.onAccent,
                 ),
               ),
-              ButtonSegment(
-                value: 'medium',
-                label: _DurationLabel(
-                  l10n.durationMedium,
-                  l10n.durationMediumHint,
+              const SizedBox(width: AppSpacing.lg),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(l10n.recoTitle, style: text.headlineSmall),
+                    const SizedBox(height: AppSpacing.xs),
+                    Text(
+                      l10n.recoSubtitle,
+                      style: text.bodyMedium?.copyWith(
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              ButtonSegment(
-                value: 'long',
-                label: _DurationLabel(l10n.durationLong, l10n.durationLongHint),
               ),
             ],
           ),
           const SizedBox(height: AppSpacing.xl),
-          TextField(
-            key: const Key('reco_note_field'),
-            controller: _note,
-            maxLength: _maxNote,
-            maxLines: 3,
-            decoration: InputDecoration(
-              labelText: l10n.recoNoteLabel,
-              hintText: l10n.recoNoteHint,
-            ),
+          // En escritorio: ánimo y duración a la izquierda, nota a la derecha.
+          LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth < 640) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    moodPicker,
+                    const SizedBox(height: AppSpacing.xl),
+                    durationPicker,
+                    const SizedBox(height: AppSpacing.xl),
+                    noteField,
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        moodPicker,
+                        const SizedBox(height: AppSpacing.xl),
+                        durationPicker,
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.xxl),
+                  Expanded(child: noteField),
+                ],
+              );
+            },
           ),
           if (error != null) ...[
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              error,
-              key: const Key('reco_error'),
-              style: const TextStyle(color: AppColors.error),
-            ),
+            const SizedBox(height: AppSpacing.md),
+            InlineMessage(error, key: const Key('reco_error')),
           ],
-          const SizedBox(height: AppSpacing.lg),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: AccentButton(
-              key: const Key('request_recommendation_button'),
-              label: l10n.requestRecommendationButton,
-              icon: Icons.auto_awesome,
-              loading: flow.submitting,
-              onPressed: _submit,
-            ),
+          const SizedBox(height: AppSpacing.xl),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final button = AccentButton(
+                key: const Key('request_recommendation_button'),
+                label: l10n.requestRecommendationButton,
+                icon: Icons.auto_awesome_rounded,
+                loading: flow.submitting,
+                onPressed: _submit,
+              );
+              // En móvil el botón ocupa todo el ancho: es la acción principal.
+              return constraints.maxWidth < 640
+                  ? SizedBox(width: double.infinity, child: button)
+                  : Align(alignment: Alignment.centerLeft, child: button);
+            },
           ),
         ],
       ),
@@ -196,7 +273,9 @@ class _DurationLabel extends StatelessWidget {
         Text(name),
         Text(
           hint,
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11),
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(fontSize: 10.5),
         ),
       ],
     );

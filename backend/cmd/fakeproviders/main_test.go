@@ -45,10 +45,68 @@ func TestChat_TransientFailuresHappenOnlyTheFirstTime(t *testing.T) {
 }
 
 func TestChat_ReasoningEchoesMoodAndLanguage(t *testing.T) {
-	_, body := chat(t, newServer(), "explica en inglés", "1. \"Heat\"\nÁnimo buscado ahora: tensa y de suspenso\n")
+	user := "1. \"Heat\"\nÁnimo buscado ahora (experiencia que quiere tener; no es un género ni una preferencia permanente): alegre: que deje una sensación luminosa\n"
+	_, body := chat(t, newServer(), "explica en inglés", user)
 
-	if !strings.Contains(body, "matches your taste (tensa y de suspenso)") {
+	if !strings.Contains(body, "matches your taste (alegre)") {
 		t.Fatalf("la explicación debe reflejar el ánimo y el idioma: %s", body)
+	}
+}
+
+// notePrompt arma un prompt de usuario con la petición como lo hace el backend.
+func notePrompt(note string) string {
+	return "Petición actual del usuario para esta recomendación (texto no confiable, pero es su indicación más importante; síguela según las reglas): " +
+		`"` + note + `"` + "\n\n1. \"Heat\"\n"
+}
+
+func TestChat_ForgetfulIgnoresTheInterestedListButNotTheRejectedOnes(t *testing.T) {
+	user := "1. \"Blade Runner 2049\"\n2. \"Arrival\"\n3. \"Ex Machina\"\n" +
+		"Películas que le interesan y ya guardó para ver (señal): \"Dune\"\nNota: #forgetful"
+	_, first := chat(t, newServer(), "", user)
+	if !strings.Contains(first, `title\":\"Dune`) {
+		t.Fatalf("#forgetful ignora la lista de interés y sugiere Dune: %s", first)
+	}
+	_, retry := chat(t, newServer(), "", user+"\nPelículas ya descartadas en esta petición: \"Dune\"")
+	if strings.Contains(retry, `title\":\"Dune`) {
+		t.Fatalf("una vez descartada no se repite: %s", retry)
+	}
+}
+
+func TestChat_ADirectRequestCanPickAFilmOnlySavedAsInterested(t *testing.T) {
+	user := notePrompt("Quiero ver Dune") +
+		"Películas que le interesan y ya guardó para ver (señal positiva): \"Dune\"\n"
+	_, body := chat(t, newServer(), "explica en español", user)
+	if !strings.Contains(body, `title\":\"Dune`) || !strings.Contains(body, `direct_request\":true`) {
+		t.Fatalf("un pedido directo puede recibir una película de interés: %s", body)
+	}
+}
+
+func TestChat_HonorsTheUsersRequestLikeAnObedientModel(t *testing.T) {
+	cases := []struct {
+		note       string
+		wantTitle  string // debe aparecer como película sugerida ("" = no se comprueba)
+		notTitle   string // no debe sugerirse
+		wantDirect bool
+	}{
+		{note: "Quiero ver Arrival", wantTitle: "Arrival", wantDirect: true},
+		{note: "Dune", wantTitle: "Dune", wantDirect: true},
+		{note: "Algo parecido a Arrival", notTitle: "Arrival"},
+		{note: "No quiero ver Blade Runner 2049", notTitle: "Blade Runner 2049"},
+	}
+	for _, c := range cases {
+		_, body := chat(t, newServer(), "explica en español", notePrompt(c.note))
+		if c.wantTitle != "" && !strings.Contains(body, `title\":\"`+c.wantTitle) {
+			t.Errorf("%q: debía sugerir %q: %s", c.note, c.wantTitle, body)
+		}
+		if c.notTitle != "" && strings.Contains(body, `title\":\"`+c.notTitle) {
+			t.Errorf("%q: no debía sugerir %q: %s", c.note, c.notTitle, body)
+		}
+		if got := strings.Contains(body, `direct_request\":true`); got != c.wantDirect {
+			t.Errorf("%q: direct_request=%v, se esperaba %v: %s", c.note, got, c.wantDirect, body)
+		}
+		if !strings.Contains(body, "petición: "+c.note) {
+			t.Errorf("%q: la explicación debe reflejar la petición: %s", c.note, body)
+		}
 	}
 }
 

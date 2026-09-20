@@ -478,6 +478,14 @@ void main() {
       await pumpApp(tester, api, loggedIn: true, size: const Size(360, 800));
       await openProfile(tester);
       expect(tester.takeException(), isNull);
+      // En pantalla angosta las vistas quedan bajo preferencias y favoritas: la
+      // lista construye sus secciones de forma perezosa, así que hay que llegar.
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('profile_watched_157336')),
+        300,
+        // La página también tiene un carrusel horizontal: se desplaza la lista.
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.byKey(const Key('profile_watched_157336')), findsOneWidget);
 
       final title = find.descendant(

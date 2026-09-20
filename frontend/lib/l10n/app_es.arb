@@ -1,6 +1,6 @@
 {
   "@@locale": "es",
-  "appTitle": "Recomendador de películas",
+  "appTitle": "Movienight",
   "loginTitle": "Iniciar sesión",
   "registerTitle": "Crear cuenta",
   "usernameLabel": "Nombre de usuario",
@@ -60,7 +60,6 @@
   "genresLoadError": "No se pudieron cargar los géneros.",
   "saveAndContinue": "Guardar y continuar",
   "exploreForNow": "Explorar la app por ahora",
-  "continueToHome": "Continuar a Inicio",
   "favoritesTitle": "Elige tus películas favoritas",
   "favoritesProgress": "{count} de {required} favoritas",
   "@favoritesProgress": {
@@ -106,17 +105,12 @@
   "gateUnlockedBody": "Ya tienes suficientes películas favoritas.",
   "gateComingSoon": "Pedir una recomendación estará disponible en la próxima actualización.",
   "gateRequestButton": "Pedir recomendación",
-  "appBrand": "Recomendador",
   "homeSubtitle": "¿Qué tienes ganas de ver hoy?",
   "recoTitle": "Pídenos una recomendación",
   "recoSubtitle": "Elegimos una película para ti según tus gustos. Si quieres, cuéntanos qué buscas ahora.",
   "recoMoodLabel": "¿Qué ánimo buscas?",
-  "moodFun": "Divertida",
-  "moodTense": "Tensa",
-  "moodEmotional": "Emotiva",
-  "moodThoughtful": "Para pensar",
-  "moodRelaxed": "Relajada",
-  "moodAdventurous": "Aventurera",
+  "moodRelaxed": "Relajado",
+  "moodAdventurous": "Aventurero",
   "recoDurationLabel": "Duración aproximada",
   "durationShort": "Corta",
   "durationMedium": "Media",
@@ -132,18 +126,9 @@
   "statusPending": "En cola",
   "statusProcessing": "Procesando",
   "statusRetrying": "Reintentando",
-  "statusCompleted": "Completada",
   "statusFailed": "Fallida",
-  "recoPendingBody": "Tu solicitud está en la cola. En unos segundos empezamos.",
+  "recoPendingBody": "Estamos buscando una película para ti…",
   "recoProcessingBody": "Estamos buscando la película ideal para ti…",
-  "recoRetryingBody": "Tuvimos un problema temporal y lo estamos reintentando (intento {attempt}).",
-  "@recoRetryingBody": {
-    "placeholders": {
-      "attempt": {
-        "type": "int"
-      }
-    }
-  },
   "recoSlowBody": "Está tardando más de lo habitual. Puedes seguir usando la app: el resultado aparecerá aquí.",
   "recoConnectionLost": "Perdimos la conexión con el servidor mientras esperábamos.",
   "recoResumeButton": "Reintentar conexión",
@@ -211,7 +196,7 @@
     }
   },
   "editPreferencesTitle": "Editar preferencias",
-  "recoProgressTitle": "Preparando tu recomendación",
+  "recoProgressTitle": "Buscando tu película",
   "cancelButton": "Cancelar",
   "detailMarkWatched": "Marcar como vista",
   "detailRemoveWatched": "Quitar de vistas",
@@ -252,5 +237,42 @@
   "avatarTooLarge": "La foto supera los 2 MB.",
   "avatarUnsupported": "Elige una imagen JPEG o PNG válida.",
   "avatarSaveError": "No se pudo guardar la foto. Inténtalo de nuevo.",
-  "profileSaveError": "No se pudo guardar tu perfil. Inténtalo de nuevo."
+  "profileSaveError": "No se pudo guardar tu perfil. Inténtalo de nuevo.",
+  "moodHappy": "Alegre",
+  "moodSad": "Triste",
+  "moodRomantic": "Romántico",
+  "moodNostalgic": "Nostálgico",
+  "moodReflective": "Reflexivo",
+  "moodLaugh": "Con ganas de reír",
+  "moodThrill": "Con ganas de adrenalina",
+  "moodScare": "Con ganas de pasar miedo",
+  "recoRetryingBody": "Esto está tardando un poco más de lo previsto. Seguimos buscando tu película…",
+  "continueButton": "Continuar",
+  "favoritesCount": "{count, plural, one{1 favorita} other{{count} favoritas}}",
+  "@favoritesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "paginationPrevious": "Página anterior",
+  "paginationNext": "Página siguiente",
+  "paginationPage": "Página {page}",
+  "@paginationPage": {
+    "placeholders": {
+      "page": {
+        "type": "int"
+      }
+    }
+  },
+  "detailMarkInterested": "Me interesa",
+  "detailRemoveInterested": "Quitar de Me interesa",
+  "profileInterestsTitle": "Me interesa",
+  "profileInterestsEmpty": "Todavía no marcaste películas con «Me interesa».",
+  "removeInterestTooltip": "Quitar de Me interesa",
+  "profileAddFavorites": "Agregar favoritas",
+  "addFavoritesTitle": "Agregar favoritas",
+  "carouselPrevious": "Anteriores",
+  "carouselNext": "Siguientes"
 }

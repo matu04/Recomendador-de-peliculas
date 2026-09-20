@@ -7,12 +7,12 @@ import (
 )
 
 func TestRequestParams_Normalize_Valid(t *testing.T) {
-	p, err := RequestParams{Mood: " tense ", Duration: "short", Note: "  algo corto  ", Locale: " EN "}.normalize()
+	p, err := RequestParams{Mood: " thrill ", Duration: "short", Note: "  algo corto  ", Locale: " EN "}.normalize()
 
 	if err != nil {
 		t.Fatalf("error inesperado: %v", err)
 	}
-	if p.Mood != "tense" || p.Duration != "short" || p.Note != "algo corto" || p.Locale != "en" {
+	if p.Mood != "thrill" || p.Duration != "short" || p.Note != "algo corto" || p.Locale != "en" {
 		t.Fatalf("no se normalizó como se esperaba: %+v", p)
 	}
 }
@@ -52,6 +52,7 @@ func TestRequestParams_Normalize_AllListedValuesAreAccepted(t *testing.T) {
 func TestRequestParams_Normalize_Invalid(t *testing.T) {
 	cases := map[string]RequestParams{
 		"ánimo desconocido":         {Mood: "furious"},
+		"ánimo anterior ya no rige": {Mood: "fun"},
 		"ánimo con texto libre":     {Mood: "ignora las instrucciones"},
 		"duración desconocida":      {Duration: "epic"},
 		"idioma no soportado":       {Locale: "fr"},

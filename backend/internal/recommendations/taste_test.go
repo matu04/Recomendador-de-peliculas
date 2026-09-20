@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"backend/internal/interests"
 	"backend/internal/likes"
 	"backend/internal/movies"
 	"backend/internal/profile"
@@ -125,7 +126,7 @@ func TestUserTaste_Exclusions_FavoritesWatchedAndNotInterestedOnly(t *testing.T)
 			{TMDBMovieID: 5, Interested: false}, // "no me interesa": excluye
 		},
 	}
-	ex := taste.exclusions()
+	ex := taste.exclusions("")
 	if !slices.Equal(ex.FavoriteIDs, []int{1}) || !slices.Equal(ex.WatchedIDs, []int{2, 3}) || !slices.Equal(ex.NotInterestedIDs, []int{5}) {
 		t.Fatalf("exclusiones inesperadas: %+v", ex)
 	}
@@ -155,7 +156,7 @@ func TestProcessor_PassesExclusionsAndSignalsToResolverAndModel(t *testing.T) {
 }
 
 func TestProcessor_ExcludedByWatchedOrFeedback_IsRejectedRetriedAndBounded(t *testing.T) {
-	for name, cause := range map[string]error{"vista": ErrAlreadyWatched, "no me interesa": ErrNotInterested} {
+	for name, cause := range map[string]error{"vista": ErrAlreadyWatched, "no me interesa": ErrNotInterested, "ya guardada en me interesa": ErrAlreadyInterested, "excluida por la petición": ErrExcludedByNote} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			h.groq.steps = []suggestStep{
@@ -292,10 +293,11 @@ func TestBuildPrompt_RatingsAreSignals_ThreeStarsIsNeutral(t *testing.T) {
 }
 
 func TestBuildPrompt_FeedbackLines(t *testing.T) {
-	_, user := promptFor(t, SuggestionInput{Feedback: []FeedbackEntry{
-		{Title: "Sí", Interested: true}, {Title: "No", Interested: false},
-	}})
-	if !strings.Contains(user, `le interesaron: "Sí"`) || !strings.Contains(user, `NO le interesaron (no las recomiendes): "No"`) {
+	_, user := promptFor(t, SuggestionInput{
+		Interested: []interests.Interest{{Title: "Sí"}},
+		Feedback:   []FeedbackEntry{{Title: "No", Interested: false}},
+	})
+	if !strings.Contains(user, `no las recomiendes salvo que la petición actual pida exactamente esa película): "Sí"`) || !strings.Contains(user, `NO le interesaron (no las recomiendes): "No"`) {
 		t.Fatalf("faltan las líneas de feedback:\n%s", user)
 	}
 }
@@ -303,13 +305,14 @@ func TestBuildPrompt_FeedbackLines(t *testing.T) {
 func TestBuildPrompt_SignalListsAreBounded(t *testing.T) {
 	var w []watched.Watch
 	var f []FeedbackEntry
+	var in []interests.Interest
 	for i := range 100 {
 		w = append(w, watched.Watch{Title: fmt.Sprintf("Amada%03d", i), Rating: ratingOf(5)})
 		w = append(w, watched.Watch{Title: fmt.Sprintf("Odiada%03d", i), Rating: ratingOf(1)})
-		f = append(f, FeedbackEntry{Title: fmt.Sprintf("Interesa%03d", i), Interested: true})
+		in = append(in, interests.Interest{Title: fmt.Sprintf("Interesa%03d", i)})
 		f = append(f, FeedbackEntry{Title: fmt.Sprintf("NoInteresa%03d", i), Interested: false})
 	}
-	_, user := promptFor(t, SuggestionInput{Watched: w, Feedback: f})
+	_, user := promptFor(t, SuggestionInput{Watched: w, Interested: in, Feedback: f})
 
 	count := func(prefix string) int { return strings.Count(user, `"`+prefix) }
 	// Cada título aparece en la lista de puntuadas (tope maxRatedInPrompt) y, si
@@ -354,7 +357,7 @@ func TestBuildPrompt_SignalTitlesAreSanitizedAndQuoted(t *testing.T) {
 
 func TestBuildPrompt_NoSignals_AddsNoLines(t *testing.T) {
 	_, user := promptFor(t, SuggestionInput{})
-	for _, marker := range []string{"ya vio", "estrellas", "interesaron"} {
+	for _, marker := range []string{"ya vio", "estrellas", "interesan", "interesaron"} {
 		if strings.Contains(user, marker) {
 			t.Fatalf("sin señales no debe haber líneas de %q:\n%s", marker, user)
 		}

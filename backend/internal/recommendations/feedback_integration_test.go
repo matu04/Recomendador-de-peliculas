@@ -199,7 +199,7 @@ func TestListFeedbackByUser_ChangeOrWithdrawUpdatesFutureExclusions(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		return userTaste{Feedback: entries}.exclusions().NotInterestedIDs
+		return userTaste{Feedback: entries}.exclusions("").NotInterestedIDs
 	}
 
 	if got := notInterested(); len(got) != 0 {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"backend/internal/interests"
 	"backend/internal/likes"
 	"backend/internal/movies"
 	"backend/internal/profile"
@@ -195,6 +196,15 @@ func (f *fakeWatched) ListByUser(ctx context.Context, userID uuid.UUID) ([]watch
 	return f.list, f.err
 }
 
+type fakeInterests struct {
+	list []interests.Interest
+	err  error
+}
+
+func (f *fakeInterests) ListByUser(ctx context.Context, userID uuid.UUID) ([]interests.Interest, error) {
+	return f.list, f.err
+}
+
 type fakeFeedback struct {
 	list []FeedbackEntry
 	err  error
@@ -310,6 +320,7 @@ type harness struct {
 	queue     *fakeProcessorQueue
 	likes     *fakeLikes
 	watched   *fakeWatched
+	interests *fakeInterests
 	feedback  *fakeFeedback
 	groq      *fakeSuggester
 	prefs     *fakePreferences
@@ -340,6 +351,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	h.queue = &fakeProcessorQueue{log: log, claimID: h.requestID, claimOK: true}
 	h.watched = &fakeWatched{}
+	h.interests = &fakeInterests{}
 	h.feedback = &fakeFeedback{}
 	h.likes = &fakeLikes{log: log, list: []likes.Like{{TMDBMovieID: 603, Title: "The Matrix"}, {TMDBMovieID: 11, Title: "Star Wars"}}}
 	h.groq = &fakeSuggester{log: log, steps: []suggestStep{{suggestion: goodSuggestion}}}
@@ -349,7 +361,7 @@ func newHarness(t *testing.T) *harness {
 	h.genres = &fakeGenres{}
 
 	h.p = NewProcessor(ProcessorDeps{
-		Repo: h.repo, Queue: h.queue, Likes: h.likes, Watched: h.watched, Feedback: h.feedback,
+		Repo: h.repo, Queue: h.queue, Likes: h.likes, Watched: h.watched, Interests: h.interests, Feedback: h.feedback,
 		Preferences: h.prefs, Genres: h.genres,
 		Suggester: h.groq, Resolver: h.resolver, Limiter: h.limiter,
 	})

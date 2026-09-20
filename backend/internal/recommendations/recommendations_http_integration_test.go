@@ -340,7 +340,7 @@ func TestRecommendationsHTTP_Create_StoresTheRequestParams(t *testing.T) {
 		return rec
 	}
 
-	rec := post(`{"mood":"emotional","duration":"medium","note":"para ver en familia","locale":"en"}`)
+	rec := post(`{"mood":"romantic","duration":"medium","note":"para ver en familia","locale":"en"}`)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("esperado 202, fue %d: %s", rec.Code, rec.Body.String())
 	}
@@ -348,7 +348,7 @@ func TestRecommendationsHTTP_Create_StoresTheRequestParams(t *testing.T) {
 	err := pool.QueryRow(t.Context(),
 		`SELECT mood, duration, note, locale FROM recommendation_requests WHERE user_id = $1`, userID,
 	).Scan(&mood, &duration, &note, &locale)
-	if err != nil || mood != "emotional" || duration != "medium" || note != "para ver en familia" || locale != "en" {
+	if err != nil || mood != "romantic" || duration != "medium" || note != "para ver en familia" || locale != "en" {
 		t.Fatalf("parámetros persistidos inesperados: %q %q %q %q (%v)", mood, duration, note, locale, err)
 	}
 

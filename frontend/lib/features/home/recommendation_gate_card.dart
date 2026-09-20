@@ -25,7 +25,7 @@ class RecommendationGateCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.lock_outline),
+              const Icon(Icons.lock_outline_rounded, color: AppColors.accent),
               const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: Text(l10n.gateLockedTitle, style: text.titleLarge),

@@ -574,12 +574,12 @@ func postCreate(t *testing.T, svc *fakeService, body string) *httptest.ResponseR
 func TestCreateRequestHandler_ReadsOptionalParams(t *testing.T) {
 	svc := &fakeService{createResult: Request{ID: uuid.New(), Status: StatusPending}}
 
-	rec := postCreate(t, svc, `{"mood":"tense","duration":"short","note":"sin violencia","locale":"en"}`)
+	rec := postCreate(t, svc, `{"mood":"thrill","duration":"short","note":"sin violencia","locale":"en"}`)
 
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("esperado 202, fue %d: %s", rec.Code, rec.Body.String())
 	}
-	want := RequestParams{Mood: "tense", Duration: "short", Note: "sin violencia", Locale: "en"}
+	want := RequestParams{Mood: "thrill", Duration: "short", Note: "sin violencia", Locale: "en"}
 	if svc.createParams != want {
 		t.Fatalf("parámetros inesperados: %+v", svc.createParams)
 	}
@@ -600,7 +600,7 @@ func TestCreateRequestHandler_EmptyOrMissingBodyMeansNoParams(t *testing.T) {
 func TestCreateRequestHandler_MalformedBodiesAreRejectedBeforeReachingTheService(t *testing.T) {
 	cases := map[string]string{
 		"no es JSON":        `no es json`,
-		"campo desconocido": `{"mood":"fun","user_id":"otro"}`,
+		"campo desconocido": `{"mood":"happy","user_id":"otro"}`,
 		"tipo incorrecto":   `{"mood":42}`,
 		"body enorme":       `{"note":"` + strings.Repeat("a", maxCreateBodyBytes) + `"}`,
 	}

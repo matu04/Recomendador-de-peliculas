@@ -114,10 +114,10 @@ func TestSuggestionSchema_IsStrictCompatible(t *testing.T) {
 	if schema.AdditionalProperties == nil || *schema.AdditionalProperties {
 		t.Fatal("additionalProperties debe ser false")
 	}
-	if len(schema.Properties) != 3 || len(schema.Required) != 3 {
-		t.Fatalf("se esperaban 3 propiedades, todas required: %v / %v", schema.Properties, schema.Required)
+	if len(schema.Properties) != 4 || len(schema.Required) != 4 {
+		t.Fatalf("se esperaban 4 propiedades, todas required: %v / %v", schema.Properties, schema.Required)
 	}
-	for _, name := range []string{"title", "release_year", "reasoning"} {
+	for _, name := range []string{"title", "release_year", "reasoning", "direct_request"} {
 		if _, ok := schema.Properties[name]; !ok {
 			t.Errorf("falta la propiedad %q", name)
 		}

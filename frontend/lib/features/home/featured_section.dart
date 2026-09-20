@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -13,9 +11,6 @@ import '../movies/movies_repository.dart';
 /// Tres películas destacadas de TMDB (sin Groq). Título y póster abren la ficha.
 class FeaturedSection extends ConsumerWidget {
   const FeaturedSection({super.key});
-
-  static const _gap = AppSpacing.lg;
-  static const _maxCardWidth = 280.0;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -51,15 +46,17 @@ class FeaturedSection extends ConsumerWidget {
           ),
           data: (movies) => LayoutBuilder(
             builder: (context, constraints) {
-              final width = math.min(
-                _maxCardWidth,
-                (constraints.maxWidth - 2 * _gap) / 3,
-              );
+              // En móvil los pósters van más juntos para que los tres quepan
+              // con un tamaño razonable, sin desplazamiento horizontal.
+              final gap = constraints.maxWidth < AppBreakpoints.wide
+                  ? AppSpacing.md
+                  : AppSpacing.xl;
+              final width = (constraints.maxWidth - 2 * gap) / 3;
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   for (final (index, movie) in movies.indexed) ...[
-                    if (index > 0) const SizedBox(width: _gap),
+                    if (index > 0) SizedBox(width: gap),
                     SizedBox(
                       width: width,
                       child: MoviePosterCard(

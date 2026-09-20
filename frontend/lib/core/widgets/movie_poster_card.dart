@@ -43,21 +43,13 @@ class _MoviePosterCardState extends State<MoviePosterCard> {
               AnimatedScale(
                 scale: _hovering ? 1.03 : 1,
                 duration: const Duration(milliseconds: 150),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(AppRadius.md),
-                    border: Border.all(
-                      color: _hovering ? AppColors.primary : AppColors.border,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.3),
-                        blurRadius: 12,
-                        offset: const Offset(0, 6),
-                      ),
-                    ],
+                child: PosterImage(
+                  posterPath: widget.posterPath,
+                  elevated: true,
+                  border: BorderSide(
+                    color: _hovering ? AppColors.accent : AppColors.border,
+                    width: _hovering ? 2 : 1,
                   ),
-                  child: PosterImage(posterPath: widget.posterPath),
                 ),
               ),
               const SizedBox(height: AppSpacing.sm),

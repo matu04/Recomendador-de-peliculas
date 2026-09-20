@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"backend/internal/interests"
 	"backend/internal/likes"
 	"backend/internal/watched"
 )
@@ -41,7 +42,10 @@ type SuggestionInput struct {
 	// Watched (con sus puntuaciones) y Feedback (opiniones sobre recomendaciones
 	// anteriores) son señales de gusto: buildPrompt las acota y las convierte en
 	// listas. Las exclusiones reales las aplica el resolver, no el prompt.
-	Watched          []watched.Watch
+	Watched []watched.Watch
+	// Interested es la colección "Me interesa" del usuario (películas que quiere
+	// ver): señal positiva y, salvo pedido explícito, exclusión.
+	Interested       []interests.Interest
 	Feedback         []FeedbackEntry
 	FavoriteGenres   []string
 	AvoidedGenres    []string
@@ -61,6 +65,10 @@ type Suggestion struct {
 	Title       string
 	ReleaseYear int
 	Reasoning   string
+	// DirectRequest es lo que declara el modelo: la petición actual del usuario
+	// pide ver exactamente esta película. Solo levanta la exclusión "ya guardada
+	// como de interés"; favoritas, vistas y "no me interesa" nunca se levantan.
+	DirectRequest bool
 }
 
 // rawSuggestion usa punteros para distinguir "campo ausente/null" de un
@@ -69,6 +77,9 @@ type rawSuggestion struct {
 	Title       *string `json:"title"`
 	ReleaseYear *int    `json:"release_year"`
 	Reasoning   *string `json:"reasoning"`
+	// DirectRequest es opcional al leer (ausente = false) pero obligatorio en el
+	// esquema estricto que se envía al modelo.
+	DirectRequest *bool `json:"direct_request"`
 }
 
 // parseSuggestion decodifica y valida el content devuelto por el modelo.
@@ -113,7 +124,8 @@ func parseSuggestion(content string) (Suggestion, error) {
 		return Suggestion{}, fmt.Errorf("%w: reasoning demasiado largo", ErrInvalidSuggestion)
 	}
 
-	return Suggestion{Title: title, ReleaseYear: *raw.ReleaseYear, Reasoning: reasoning}, nil
+	direct := raw.DirectRequest != nil && *raw.DirectRequest
+	return Suggestion{Title: title, ReleaseYear: *raw.ReleaseYear, Reasoning: reasoning, DirectRequest: direct}, nil
 }
 
 func containsControl(s string) bool {
@@ -130,8 +142,9 @@ var suggestionSchema = json.RawMessage(bytes.TrimSpace([]byte(`{
   "properties": {
     "title": {"type": "string"},
     "release_year": {"type": "integer"},
-    "reasoning": {"type": "string"}
+    "reasoning": {"type": "string"},
+    "direct_request": {"type": "boolean"}
   },
-  "required": ["title", "release_year", "reasoning"],
+  "required": ["title", "release_year", "reasoning", "direct_request"],
   "additionalProperties": false
 }`)))

@@ -35,6 +35,8 @@ class StarRating extends StatelessWidget {
               key: Key('${keyPrefix}_$star'),
               tooltip: l10n.ratingStarTooltip(star),
               style: IconButton.styleFrom(
+                hoverColor: AppColors.accent.withValues(alpha: 0.15),
+                highlightColor: AppColors.accent.withValues(alpha: 0.25),
                 padding: EdgeInsets.zero,
                 minimumSize: Size.square(size + 8),
                 maximumSize: Size.square(size + 8),
@@ -46,7 +48,7 @@ class StarRating extends StatelessWidget {
                     ? Icons.star_rounded
                     : Icons.star_border_rounded,
                 color: star <= (rating ?? 0)
-                    ? AppColors.warning
+                    ? AppColors.accent
                     : AppColors.textSecondary,
               ),
               onPressed: () => onChanged(star),

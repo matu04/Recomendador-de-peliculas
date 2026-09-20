@@ -12,9 +12,16 @@ import (
 const maxNoteRunes = 300
 
 // Listas cerradas: el ánimo y la duración nunca son texto libre, así que no
-// pueden usarse para inyectar instrucciones en el prompt.
+// pueden usarse para inyectar instrucciones en el prompt. El ánimo es la
+// experiencia que el usuario quiere tener ahora (no un género ni una preferencia
+// permanente); la API solo acepta estos diez. Los valores anteriores (fun, tense,
+// emotional, thoughtful) siguen existiendo en solicitudes ya guardadas, pero ya
+// no se aceptan en solicitudes nuevas.
 var (
-	validMoods     = map[string]bool{"fun": true, "tense": true, "emotional": true, "thoughtful": true, "relaxed": true, "adventurous": true}
+	validMoods = map[string]bool{
+		"happy": true, "sad": true, "romantic": true, "nostalgic": true, "relaxed": true,
+		"adventurous": true, "reflective": true, "laugh": true, "thrill": true, "scare": true,
+	}
 	validDurations = map[string]bool{"short": true, "medium": true, "long": true}
 	validLocales   = map[string]bool{"es": true, "en": true}
 )

@@ -50,6 +50,15 @@ var (
 	// película resuelta en una recomendación anterior (por tmdb_movie_id).
 	ErrNotInterested = errors.New("el usuario marcó que la película sugerida no le interesa")
 
+	// ErrAlreadyInterested indica que la película resuelta ya está guardada en
+	// "Me interesa" y la petición no la pidió exactamente. Es una exclusión suave:
+	// se levanta cuando el usuario pide justo esa película.
+	ErrAlreadyInterested = errors.New("la película sugerida ya está guardada como de interés")
+
+	// ErrExcludedByNote indica que la petición del usuario pide expresamente no
+	// recibir esa película ("no quiero ver X").
+	ErrExcludedByNote = errors.New("la petición del usuario excluye la película sugerida")
+
 	// ErrAvoidedGenre indica que la película resuelta pertenece a un género que
 	// el usuario pidió evitar. La comparación es por ID de género de TMDB.
 	ErrAvoidedGenre = errors.New("la película sugerida pertenece a un género que el usuario quiere evitar")
@@ -66,6 +75,12 @@ type Exclusions struct {
 	FavoriteIDs      []int
 	WatchedIDs       []int
 	NotInterestedIDs []int
+	// InterestedIDs son las de "Me interesa": se excluyen salvo que la sugerencia
+	// sea un pedido directo del usuario (Suggestion.DirectRequest).
+	InterestedIDs []int
+	// Note es la petición del usuario; solo se usa para detectar una exclusión
+	// explícita ("no quiero X"), nunca para elegir la película.
+	Note string
 }
 
 // movieSearcher es lo único que el Resolver necesita de TMDB. Se define del
@@ -149,7 +164,7 @@ func (r *Resolver) Resolve(ctx context.Context, suggestion Suggestion, exclusion
 		return Recommendation{}, ErrMovieNotResolved
 	}
 
-	valid, exclusion := applyRestrictions(tier, exclusions, avoidedGenreIDs)
+	valid, exclusion := applyRestrictions(tier, exclusions, avoidedGenreIDs, suggestion.DirectRequest)
 	if len(valid) == 0 {
 		return Recommendation{}, exclusion
 	}
@@ -243,14 +258,18 @@ func identify(candidates []movies.SearchCandidate, rawTitle, wantedTitle string,
 // queda ninguno válido, devuelve el motivo de exclusión de mayor prioridad
 // (favorita, vista, no me interesa, género a evitar, géneros no verificables).
 // Solo los válidos llegan a chooseAmong: un excluido nunca entra al sorteo.
-func applyRestrictions(tier []match, exclusions Exclusions, avoidedGenreIDs []int) (valid []match, exclusion error) {
+func applyRestrictions(tier []match, exclusions Exclusions, avoidedGenreIDs []int, directRequest bool) (valid []match, exclusion error) {
 	rank := func(err error) int {
 		switch err {
 		case ErrAlreadyLiked:
-			return 5
+			return 7
 		case ErrAlreadyWatched:
-			return 4
+			return 6
 		case ErrNotInterested:
+			return 5
+		case ErrExcludedByNote:
+			return 4
+		case ErrAlreadyInterested:
 			return 3
 		case ErrAvoidedGenre:
 			return 2
@@ -259,7 +278,7 @@ func applyRestrictions(tier []match, exclusions Exclusions, avoidedGenreIDs []in
 		}
 	}
 	for _, m := range tier {
-		reason := restriction(m, exclusions, avoidedGenreIDs)
+		reason := restriction(m, exclusions, avoidedGenreIDs, directRequest)
 		if reason == nil {
 			valid = append(valid, m)
 			continue
@@ -272,7 +291,7 @@ func applyRestrictions(tier []match, exclusions Exclusions, avoidedGenreIDs []in
 }
 
 // restriction devuelve por qué un candidato no puede entregarse, o nil si puede.
-func restriction(m match, exclusions Exclusions, avoidedGenreIDs []int) error {
+func restriction(m match, exclusions Exclusions, avoidedGenreIDs []int, directRequest bool) error {
 	// Por ID de TMDB, nunca por título.
 	switch {
 	case slices.Contains(exclusions.FavoriteIDs, m.ID):
@@ -281,6 +300,15 @@ func restriction(m match, exclusions Exclusions, avoidedGenreIDs []int) error {
 		return ErrAlreadyWatched
 	case slices.Contains(exclusions.NotInterestedIDs, m.ID):
 		return ErrNotInterested
+	}
+	// "No quiero X" dicho por el usuario en su petición.
+	if noteExcludesTitle(exclusions.Note, m.Title, m.OriginalTitle) {
+		return ErrExcludedByNote
+	}
+	// "Me interesa": ya la tiene guardada; solo se vuelve a recomendar si pidió
+	// exactamente esa película.
+	if !directRequest && slices.Contains(exclusions.InterestedIDs, m.ID) {
+		return ErrAlreadyInterested
 	}
 	// Géneros a evitar. Sin géneros a evitar no hay restricción (y la falta de
 	// metadatos no bloquea). Con ellos, la película debe poder verificarse: si TMDB

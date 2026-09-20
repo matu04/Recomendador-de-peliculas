@@ -32,62 +32,52 @@ class RecommendationResultCard extends ConsumerWidget {
     final details = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                l10n.recoResultTitle.toUpperCase(),
-                style: text.bodySmall?.copyWith(
-                  color: AppColors.primary,
-                  letterSpacing: 1.2,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            const RecommendationStatusPill(
-              status: RecommendationStatus.completed,
-            ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.sm),
+        Text(l10n.recoResultTitle.toUpperCase(), style: text.labelSmall),
+        const SizedBox(height: AppSpacing.md),
         Text(
           movie.title,
           key: const Key('result_title'),
-          style: text.headlineMedium,
+          style: text.headlineMedium?.copyWith(fontSize: 34),
         ),
-        const SizedBox(height: AppSpacing.lg),
+        const SizedBox(height: AppSpacing.xl),
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(AppSpacing.lg),
           decoration: BoxDecoration(
-            color: AppColors.background.withValues(alpha: 0.5),
+            color: AppColors.background.withValues(alpha: 0.6),
             borderRadius: BorderRadius.circular(AppRadius.md),
             border: const Border(
-              left: BorderSide(color: AppColors.primary, width: 3),
+              left: BorderSide(color: AppColors.accent, width: 3),
             ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(l10n.recoWhyTitle, style: text.titleSmall),
-              const SizedBox(height: AppSpacing.xs),
+              Text(
+                l10n.recoWhyTitle,
+                style: text.titleSmall?.copyWith(color: AppColors.accent),
+              ),
+              const SizedBox(height: AppSpacing.sm),
               Text(
                 movie.reasoning,
                 key: const Key('result_reasoning'),
-                style: text.bodyLarge,
+                style: text.bodyLarge?.copyWith(height: 1.6),
               ),
             ],
           ),
         ),
-        const SizedBox(height: AppSpacing.lg),
+        const SizedBox(height: AppSpacing.xl),
         FeedbackButtons(requestId: requestId, feedback: feedback),
+        const SizedBox(height: AppSpacing.xl),
+        const Divider(),
         const SizedBox(height: AppSpacing.xl),
         Wrap(
           spacing: AppSpacing.md,
           runSpacing: AppSpacing.md,
           children: [
-            FilledButton(
+            FilledButton.icon(
               key: const Key('view_details_button'),
+              icon: const Icon(Icons.movie_outlined, size: 20),
               onPressed: () => showMovieDetailDialog(
                 context,
                 movieId: movie.tmdbMovieId,
@@ -95,14 +85,15 @@ class RecommendationResultCard extends ConsumerWidget {
                 posterPath: movie.posterPath,
                 reasoning: movie.reasoning,
               ),
-              child: Text(l10n.recoViewDetails),
+              label: Text(l10n.recoViewDetails),
             ),
-            OutlinedButton(
+            OutlinedButton.icon(
               key: const Key('ask_another_button'),
+              icon: const Icon(Icons.refresh_rounded, size: 20),
               onPressed: ref
                   .read(recommendationControllerProvider.notifier)
                   .reset,
-              child: Text(l10n.recoAskAnother),
+              label: Text(l10n.recoAskAnother),
             ),
           ],
         ),
@@ -112,16 +103,22 @@ class RecommendationResultCard extends ConsumerWidget {
     return AppCard(
       key: const Key('recommendation_result'),
       elevated: true,
+      highlight: true,
+      padding: const EdgeInsets.all(AppSpacing.xl),
       child: LayoutBuilder(
         builder: (context, constraints) {
+          // El póster es el protagonista: grande, con sombra y borde tenue.
+          final wide = constraints.maxWidth >= 640;
           final poster = SizedBox(
-            width: 170,
+            width: wide ? 250 : 200,
             child: PosterImage(
               posterPath: movie.posterPath,
-              size: PosterSize.w342,
+              size: PosterSize.w500,
+              elevated: true,
+              border: const BorderSide(color: AppColors.border),
             ),
           );
-          if (constraints.maxWidth < 560) {
+          if (!wide) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -135,7 +132,7 @@ class RecommendationResultCard extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               poster,
-              const SizedBox(width: AppSpacing.xl),
+              const SizedBox(width: AppSpacing.xxl),
               Expanded(child: details),
             ],
           );
@@ -164,7 +161,7 @@ class RecommendationFailedCard extends ConsumerWidget {
               const Icon(Icons.error_outline, color: AppColors.error),
               const SizedBox(width: AppSpacing.sm),
               Expanded(
-                child: Text(l10n.recoFailedTitle, style: text.titleLarge),
+                child: Text(l10n.recoFailedTitle, style: text.headlineSmall),
               ),
               const RecommendationStatusPill(
                 status: RecommendationStatus.failed,
@@ -174,12 +171,13 @@ class RecommendationFailedCard extends ConsumerWidget {
           const SizedBox(height: AppSpacing.sm),
           Text(l10n.recoFailedBody, style: text.bodyLarge),
           const SizedBox(height: AppSpacing.lg),
-          FilledButton(
+          FilledButton.icon(
             key: const Key('try_again_button'),
+            icon: const Icon(Icons.refresh_rounded, size: 20),
             onPressed: ref
                 .read(recommendationControllerProvider.notifier)
                 .reset,
-            child: Text(l10n.recoTryAgain),
+            label: Text(l10n.recoTryAgain),
           ),
         ],
       ),
