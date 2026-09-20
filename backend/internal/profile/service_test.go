@@ -3,6 +3,7 @@ package profile
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,44 +12,93 @@ import (
 	"backend/internal/users"
 )
 
+// fakeUsers es un users.Repository en memoria, seguro para uso concurrente, con
+// inyección de fallos de PostgreSQL.
 type fakeUsers struct {
-	user         users.User
-	err          error
-	setAvatarErr error
+	mu   sync.Mutex
+	user users.User
+	err  error // falla TODAS las operaciones
+
+	setAvatarErr error // falla SetAvatar sin aplicar el cambio
+	// setAvatarAppliedThenErr aplica el cambio y aun así devuelve error (se cortó la
+	// conexión al responder).
+	setAvatarAppliedThenErr error
+	clearErr                error
+	// failFindAfterSetAvatar hace que FindByID falle después de un SetAvatar fallido
+	// (PostgreSQL sigue caído al consultar el estado real).
+	failFindAfterSetAvatar bool
+	setAvatarFailed        bool
+	// delay ensancha la ventana de carrera en las operaciones de escritura.
+	delay time.Duration
 }
 
 func (f *fakeUsers) FindByID(ctx context.Context, id uuid.UUID) (users.User, error) {
-	if f.err != nil {
-		return users.User{}, f.err
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.find(id)
+}
+
+func (f *fakeUsers) find(id uuid.UUID) (users.User, error) {
+	if f.err != nil || (f.failFindAfterSetAvatar && f.setAvatarFailed) {
+		return users.User{}, errors.Join(f.err, errFindDown(f.failFindAfterSetAvatar && f.setAvatarFailed))
 	}
 	u := f.user
 	u.ID = id
 	return u, nil
 }
 
+func errFindDown(down bool) error {
+	if down {
+		return errors.New("postgres caído al consultar")
+	}
+	return nil
+}
+
 func (f *fakeUsers) UpdateDisplayName(ctx context.Context, id uuid.UUID, name *string) (users.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.err != nil {
 		return users.User{}, f.err
 	}
 	f.user.DisplayName = name
-	return f.FindByID(ctx, id)
+	return f.find(id)
 }
 
-func (f *fakeUsers) SetAvatar(ctx context.Context, id uuid.UUID, contentType string) (users.User, error) {
+func (f *fakeUsers) SetAvatar(ctx context.Context, id uuid.UUID, contentType string, updatedAt time.Time) (users.User, error) {
+	if f.delay > 0 {
+		time.Sleep(f.delay)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.err != nil || f.setAvatarErr != nil {
+		f.setAvatarFailed = true
 		return users.User{}, errors.Join(f.err, f.setAvatarErr)
 	}
-	now := time.Now()
-	f.user.AvatarContentType, f.user.AvatarUpdatedAt = &contentType, &now
-	return f.FindByID(ctx, id)
+	f.user.AvatarContentType, f.user.AvatarUpdatedAt = &contentType, &updatedAt
+	if f.setAvatarAppliedThenErr != nil {
+		return users.User{}, f.setAvatarAppliedThenErr
+	}
+	return f.find(id)
 }
 
 func (f *fakeUsers) ClearAvatar(ctx context.Context, id uuid.UUID) (users.User, error) {
-	if f.err != nil {
-		return users.User{}, f.err
+	if f.delay > 0 {
+		time.Sleep(f.delay)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil || f.clearErr != nil {
+		return users.User{}, errors.Join(f.err, f.clearErr)
 	}
 	f.user.AvatarContentType, f.user.AvatarUpdatedAt = nil, nil
-	return f.FindByID(ctx, id)
+	return f.find(id)
+}
+
+// stored devuelve el estado actual de la fila (para las aserciones).
+func (f *fakeUsers) stored() users.User {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.user
 }
 
 type fakeStore struct {

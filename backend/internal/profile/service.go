@@ -2,6 +2,8 @@ package profile
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,16 +17,16 @@ import (
 type userStore interface {
 	FindByID(ctx context.Context, id uuid.UUID) (users.User, error)
 	UpdateDisplayName(ctx context.Context, id uuid.UUID, displayName *string) (users.User, error)
-	SetAvatar(ctx context.Context, id uuid.UUID, contentType string) (users.User, error)
+	SetAvatar(ctx context.Context, id uuid.UUID, contentType string, updatedAt time.Time) (users.User, error)
 	ClearAvatar(ctx context.Context, id uuid.UUID) (users.User, error)
 }
 
 // avatarFiles es el almacenamiento de las fotos; lo satisface *AvatarStore.
 type avatarFiles interface {
-	Save(userID uuid.UUID, ext string, data []byte) error
-	Read(userID uuid.UUID, ext string) ([]byte, error)
-	Delete(userID uuid.UUID, ext string)
-	Prune(userID uuid.UUID, keepExt string)
+	Save(userID uuid.UUID, version int64, ext string, data []byte) error
+	Read(userID uuid.UUID, version int64, ext string) ([]byte, error)
+	Delete(userID uuid.UUID, version int64, ext string)
+	Prune(userID uuid.UUID, keepVersion int64, keepExt string)
 }
 
 // preferencesStore es la persistencia de las preferencias; lo satisface
@@ -60,6 +62,7 @@ type Me struct {
 type Service struct {
 	users        userStore
 	avatars      avatarFiles
+	avatarLocks  userLocks
 	store        preferencesStore
 	favorites    favoritesCounter
 	minFavorites int
@@ -149,42 +152,80 @@ func (s *Service) UpdateDisplayName(ctx context.Context, userID uuid.UUID, raw *
 	return identityOf(user), nil
 }
 
-// SetAvatar valida y guarda la foto (alta o reemplazo). El orden protege el
-// estado anterior: primero se escribe el archivo nuevo, luego se actualiza la
-// base y solo entonces se borran los archivos viejos de otro formato. Si la base
-// falla, se deshace lo escrito y todo queda como antes.
+// SetAvatar valida y guarda la foto (alta o reemplazo).
+//
+// Garantías: la foto vigente nunca se toca hasta que PostgreSQL confirma el cambio.
+//
+//  1. Se toma el candado del usuario: los reemplazos y bajas de un mismo usuario se
+//     ejecutan de a uno (los de usuarios distintos, en paralelo).
+//  2. Se escribe la foto nueva en un archivo NUEVO (su nombre lleva la versión, que
+//     es el avatar_updated_at que se va a guardar): nunca pisa al anterior, aunque
+//     sea del mismo formato.
+//  3. Se actualiza la base. Si falla, se borra solo el archivo nuevo y el anterior
+//     sigue disponible sin cambios.
+//  4. Solo tras confirmarse, se borran las versiones viejas.
+//
+// Si la base devuelve un error pero el cambio sí se aplicó (por ejemplo, se cortó la
+// conexión al responder), se consulta el estado real antes de borrar nada: no se
+// elimina jamás un archivo que la base referencia.
 func (s *Service) SetAvatar(ctx context.Context, userID uuid.UUID, data []byte) (Identity, error) {
 	kind, err := detectAvatar(data)
 	if err != nil {
 		return Identity{}, err
 	}
+	defer s.avatarLocks.lock(userID)()
+
 	previous, err := s.users.FindByID(ctx, userID)
 	if err != nil {
 		return Identity{}, err
 	}
-	if err := s.avatars.Save(userID, kind.ext, data); err != nil {
+	version := nextAvatarVersion(previous.AvatarUpdatedAt)
+	if err := s.avatars.Save(userID, version.UnixMicro(), kind.ext, data); err != nil {
 		return Identity{}, err
 	}
-	user, err := s.users.SetAvatar(ctx, userID, kind.contentType)
+
+	user, err := s.users.SetAvatar(ctx, userID, kind.contentType, version)
 	if err != nil {
-		// Si el archivo nuevo no pisó a uno anterior (otro formato, o no había), se
-		// retira; si lo pisó, la base sigue apuntando al mismo nombre.
-		if previousExt, _ := avatarExtFor(stringOrEmpty(previous.AvatarContentType)); previousExt != kind.ext {
-			s.avatars.Delete(userID, kind.ext)
+		current, lookupErr := s.users.FindByID(ctx, userID)
+		switch {
+		case lookupErr == nil && current.AvatarUpdatedAt != nil && current.AvatarUpdatedAt.Equal(version):
+			user = current // el cambio sí se aplicó: se continúa como éxito
+		case lookupErr == nil:
+			s.avatars.Delete(userID, version.UnixMicro(), kind.ext) // no se aplicó: solo se retira lo nuevo
+			return Identity{}, err
+		default:
+			// No se puede saber si se aplicó. Se conserva el archivo nuevo: borrarlo
+			// podría dejar a la base apuntando a un archivo inexistente. Si sobra, el
+			// próximo cambio de la foto lo elimina.
+			return Identity{}, err
 		}
-		return Identity{}, err
 	}
-	s.avatars.Prune(userID, kind.ext) // deja solo el archivo vigente
+	s.avatars.Prune(userID, version.UnixMicro(), kind.ext) // deja solo la versión vigente
 	return identityOf(user), nil
 }
 
-// RemoveAvatar elimina la foto y vuelve al avatar predeterminado. Idempotente.
+// nextAvatarVersion elige la versión de la foto nueva: el instante actual con
+// precisión de microsegundos (la de PostgreSQL), siempre posterior a la anterior
+// para que ningún nombre se repita.
+func nextAvatarVersion(previous *time.Time) time.Time {
+	version := time.Now().UTC().Truncate(time.Microsecond)
+	if previous != nil && !version.After(*previous) {
+		version = previous.UTC().Add(time.Microsecond)
+	}
+	return version
+}
+
+// RemoveAvatar elimina la foto y vuelve al avatar predeterminado. Idempotente. La
+// base se actualiza primero: si falla, el archivo sigue ahí y la foto sigue
+// disponible; el archivo se borra solo después de confirmarse.
 func (s *Service) RemoveAvatar(ctx context.Context, userID uuid.UUID) (Identity, error) {
+	defer s.avatarLocks.lock(userID)()
+
 	user, err := s.users.ClearAvatar(ctx, userID)
 	if err != nil {
 		return Identity{}, err
 	}
-	s.avatars.Prune(userID, "")
+	s.avatars.Prune(userID, 0, "")
 	return identityOf(user), nil
 }
 
@@ -195,29 +236,74 @@ type Avatar struct {
 	UpdatedAt   time.Time
 }
 
-// GetAvatar devuelve la foto del propio usuario, o ErrNoAvatar.
+// GetAvatar devuelve la foto del propio usuario, o ErrNoAvatar. No toma el candado:
+// si un reemplazo confirma y borra la versión que se iba a leer justo entre la
+// consulta y la lectura, se vuelve a consultar (la base ya apunta a la nueva).
 func (s *Service) GetAvatar(ctx context.Context, userID uuid.UUID) (Avatar, error) {
-	user, err := s.users.FindByID(ctx, userID)
-	if err != nil {
-		return Avatar{}, err
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		user, err := s.users.FindByID(ctx, userID)
+		if err != nil {
+			return Avatar{}, err
+		}
+		if user.AvatarContentType == nil || user.AvatarUpdatedAt == nil {
+			return Avatar{}, ErrNoAvatar
+		}
+		ext, ok := avatarExtFor(*user.AvatarContentType)
+		if !ok {
+			return Avatar{}, ErrNoAvatar
+		}
+		data, err := s.avatars.Read(userID, user.AvatarUpdatedAt.UnixMicro(), ext)
+		if errors.Is(err, ErrNoAvatar) && attempt < attempts {
+			continue
+		}
+		if err != nil {
+			return Avatar{}, err
+		}
+		return Avatar{Data: data, ContentType: *user.AvatarContentType, UpdatedAt: *user.AvatarUpdatedAt}, nil
 	}
-	if user.AvatarContentType == nil || user.AvatarUpdatedAt == nil {
-		return Avatar{}, ErrNoAvatar
-	}
-	ext, ok := avatarExtFor(*user.AvatarContentType)
-	if !ok {
-		return Avatar{}, ErrNoAvatar
-	}
-	data, err := s.avatars.Read(userID, ext)
-	if err != nil {
-		return Avatar{}, err
-	}
-	return Avatar{Data: data, ContentType: *user.AvatarContentType, UpdatedAt: *user.AvatarUpdatedAt}, nil
 }
 
-func stringOrEmpty(s *string) string {
-	if s == nil {
-		return ""
+// userLocks da un candado por usuario. Serializa las operaciones que cambian la
+// foto de UN mismo usuario sin bloquear a los demás. Los candados se liberan cuando
+// nadie los usa, así que el mapa no crece con la cantidad de usuarios.
+//
+// Alcance: es un candado de proceso. Vale mientras haya una sola instancia de la
+// API (la arquitectura actual). Con varias instancias haría falta un candado en la
+// base (por ejemplo, un advisory lock de PostgreSQL).
+type userLocks struct {
+	mu      sync.Mutex
+	entries map[uuid.UUID]*userLock
+}
+
+type userLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock toma el candado del usuario y devuelve la función que lo libera:
+//
+//	defer locks.lock(id)()
+func (l *userLocks) lock(id uuid.UUID) (unlock func()) {
+	l.mu.Lock()
+	if l.entries == nil {
+		l.entries = make(map[uuid.UUID]*userLock)
 	}
-	return *s
+	entry := l.entries[id]
+	if entry == nil {
+		entry = &userLock{}
+		l.entries[id] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		l.mu.Lock()
+		if entry.refs--; entry.refs == 0 {
+			delete(l.entries, id)
+		}
+		l.mu.Unlock()
+	}
 }

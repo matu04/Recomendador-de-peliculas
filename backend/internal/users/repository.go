@@ -3,6 +3,7 @@ package users
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -85,9 +86,11 @@ func (r *Repository) UpdateDisplayName(ctx context.Context, id uuid.UUID, displa
 	return r.updateReturning(ctx, id, `SET display_name = $2`, displayName)
 }
 
-// SetAvatar registra los metadatos de una foto ya guardada en disco.
-func (r *Repository) SetAvatar(ctx context.Context, id uuid.UUID, contentType string) (User, error) {
-	return r.updateReturning(ctx, id, `SET avatar_content_type = $2, avatar_updated_at = now()`, contentType)
+// SetAvatar registra los metadatos de una foto ya guardada en disco. updatedAt es
+// la versión de la foto (parte del nombre del archivo): la elige quien guarda el
+// archivo, antes de escribirlo, para que la foto anterior nunca se sobrescriba.
+func (r *Repository) SetAvatar(ctx context.Context, id uuid.UUID, contentType string, updatedAt time.Time) (User, error) {
+	return r.updateReturning(ctx, id, `SET avatar_content_type = $2, avatar_updated_at = $3`, contentType, updatedAt)
 }
 
 // ClearAvatar quita los metadatos de la foto. Idempotente.

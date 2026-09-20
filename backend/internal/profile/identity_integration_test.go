@@ -5,11 +5,15 @@ package profile
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,8 +137,8 @@ func TestIdentity_Avatar_UploadReplaceDeleteAndNoLeftovers(t *testing.T) {
 	if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), png) || got.Header().Get("Content-Type") != "image/png" {
 		t.Fatalf("lectura: %d %s", got.Code, got.Header().Get("Content-Type"))
 	}
-	if files := names(mustReadDir(t, dir)); len(files) != 1 || files[0] != user.String()+".png" {
-		t.Fatalf("el archivo debe llamarse <uuid>.png: %v", files)
+	if files := allFiles(t, dir); len(files) != 1 || filepath.Dir(files[0]) != user.String() || filepath.Ext(files[0]) != ".png" {
+		t.Fatalf("el archivo debe estar en <uuid>/<versión>.png: %v", files)
 	}
 	if rec := callAs(mux, user, "GET", "/api/v1/me", nil); !strings.Contains(rec.Body.String(), `"has_avatar":true`) {
 		t.Fatalf("/me debe indicar que hay foto: %s", rec.Body.String())
@@ -155,8 +159,8 @@ func TestIdentity_Avatar_UploadReplaceDeleteAndNoLeftovers(t *testing.T) {
 	if !bytes.Equal(got2.Body.Bytes(), jpg) || got2.Header().Get("Content-Type") != "image/jpeg" || got2.Header().Get("ETag") == etag {
 		t.Fatalf("la foto nueva debe servirse con ETag distinto")
 	}
-	if files := names(mustReadDir(t, dir)); len(files) != 1 || files[0] != user.String()+".jpg" {
-		t.Fatalf("debe quedar un solo archivo: %v", files)
+	if files := allFiles(t, dir); len(files) != 1 || filepath.Dir(files[0]) != user.String() || filepath.Ext(files[0]) != ".jpg" {
+		t.Fatalf("debe quedar un solo archivo (el jpg): %v", files)
 	}
 
 	// Eliminación: vuelve al avatar predeterminado, sin archivos ni metadatos.
@@ -169,8 +173,8 @@ func TestIdentity_Avatar_UploadReplaceDeleteAndNoLeftovers(t *testing.T) {
 	if rec := callAs(mux, user, "GET", "/api/v1/me/avatar", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("tras la baja: %d", rec.Code)
 	}
-	if len(mustReadDir(t, dir)) != 0 {
-		t.Fatalf("no debe quedar ningún archivo: %v", names(mustReadDir(t, dir)))
+	if files := allFiles(t, dir); len(files) != 0 {
+		t.Fatalf("no debe quedar ningún archivo: %v", files)
 	}
 	var contentType *string
 	pool.QueryRow(context.Background(), `SELECT avatar_content_type FROM users WHERE id = $1`, user).Scan(&contentType)
@@ -206,7 +210,7 @@ func TestIdentity_Avatar_InvalidAndOversizedFilesAreRejectedWithoutSideEffects(t
 	}
 	// La foto original sigue intacta.
 	got := callAs(mux, user, "GET", "/api/v1/me/avatar", nil)
-	if !bytes.Equal(got.Body.Bytes(), original) || len(mustReadDir(t, dir)) != 1 {
+	if !bytes.Equal(got.Body.Bytes(), original) || len(allFiles(t, dir)) != 1 {
 		t.Fatalf("un rechazo no debe alterar la foto vigente ni dejar archivos")
 	}
 }
@@ -240,13 +244,13 @@ func TestIdentity_Avatar_UsersAreIsolated(t *testing.T) {
 	if got := callAs(mux, a, "GET", "/api/v1/me/avatar", nil); !bytes.Equal(got.Body.Bytes(), imgA) {
 		t.Fatalf("la foto de A no debe cambiar")
 	}
-	files := names(mustReadDir(t, dir))
+	files := allFiles(t, dir)
 	if len(files) != 2 {
 		t.Fatalf("un archivo por usuario: %v", files)
 	}
 	for _, f := range files {
-		if f != a.String()+".png" && f != b.String()+".jpg" {
-			t.Fatalf("archivo inesperado: %s", f)
+		if d := filepath.Dir(f); d != a.String() && d != b.String() {
+			t.Fatalf("archivo fuera del subdirectorio de un usuario: %s", f)
 		}
 	}
 }
@@ -298,5 +302,201 @@ func TestIdentity_AnUnusableAvatarDirectoryIsDetectedAtStartup(t *testing.T) {
 	}
 	if _, err := NewAvatarStore(filepath.Join(file, "avatars")); err == nil {
 		t.Fatal("una ruta imposible debe rechazarse al inicio")
+	}
+}
+
+// failingUsers es el users.Repository real (PostgreSQL) con fallos inyectados.
+type failingUsers struct {
+	*users.Repository
+	failSet, failClear bool
+}
+
+func (f *failingUsers) SetAvatar(ctx context.Context, id uuid.UUID, ct string, at time.Time) (users.User, error) {
+	if f.failSet {
+		return users.User{}, errors.New("postgres caído (simulado)")
+	}
+	return f.Repository.SetAvatar(ctx, id, ct, at)
+}
+
+func (f *failingUsers) ClearAvatar(ctx context.Context, id uuid.UUID) (users.User, error) {
+	if f.failClear {
+		return users.User{}, errors.New("postgres caído (simulado)")
+	}
+	return f.Repository.ClearAvatar(ctx, id)
+}
+
+func realService(t *testing.T, pool *pgxpool.Pool, dir string, repo userStore) *Service {
+	t.Helper()
+	store, err := NewAvatarStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewService(repo, NewRepository(pool), likes.NewService(likes.NewRepository(pool)), 5).WithAvatars(store)
+}
+
+func TestIdentity_SameFormatReplace_PostgresFailureKeepsThePreviousPhoto(t *testing.T) {
+	pool := newTestPool(t)
+	dir := t.TempDir()
+	failing := &failingUsers{Repository: users.NewRepository(pool)}
+	svc := realService(t, pool, dir, failing)
+	user := createUser(t, pool)
+	ctx := context.Background()
+	original := pngBytes(t, 6, 6)
+	if _, err := svc.SetAvatar(ctx, user, original); err != nil {
+		t.Fatal(err)
+	}
+	before := allFiles(t, dir)
+	var rowBefore *time.Time
+	pool.QueryRow(ctx, `SELECT avatar_updated_at FROM users WHERE id = $1`, user).Scan(&rowBefore)
+
+	failing.failSet = true
+	if _, err := svc.SetAvatar(ctx, user, pngBytes(t, 9, 9)); err == nil { // mismo formato
+		t.Fatal("debe propagar el error de la base")
+	}
+	failing.failSet = false
+
+	avatar, err := svc.GetAvatar(ctx, user)
+	if err != nil || !bytes.Equal(avatar.Data, original) {
+		t.Fatalf("la foto anterior debe seguir disponible y sin cambios: %v", err)
+	}
+	if got := allFiles(t, dir); !slices.Equal(got, before) {
+		t.Fatalf("no deben quedar archivos nuevos ni temporales: antes %v, después %v", before, got)
+	}
+	var rowAfter *time.Time
+	pool.QueryRow(ctx, `SELECT avatar_updated_at FROM users WHERE id = $1`, user).Scan(&rowAfter)
+	if rowBefore == nil || rowAfter == nil || !rowBefore.Equal(*rowAfter) {
+		t.Fatalf("la fila no debe haber cambiado")
+	}
+
+	failing.failClear = true
+	if _, err := svc.RemoveAvatar(ctx, user); err == nil {
+		t.Fatal("la baja debe propagar el error")
+	}
+	if avatar, err := svc.GetAvatar(ctx, user); err != nil || !bytes.Equal(avatar.Data, original) {
+		t.Fatalf("si la baja falla la foto sigue disponible: %v", err)
+	}
+}
+
+func TestIdentity_TheVersionSurvivesThePostgresRoundTrip(t *testing.T) {
+	// El nombre del archivo lleva la versión (microsegundos): PostgreSQL debe
+	// devolver exactamente el mismo instante que se guardó.
+	pool := newTestPool(t)
+	dir := t.TempDir()
+	svc := realService(t, pool, dir, users.NewRepository(pool))
+	user := createUser(t, pool)
+	ctx := context.Background()
+	img := pngBytes(t, 5, 5)
+	if _, err := svc.SetAvatar(ctx, user, img); err != nil {
+		t.Fatal(err)
+	}
+	files := allFiles(t, dir)
+	var updated time.Time
+	pool.QueryRow(ctx, `SELECT avatar_updated_at FROM users WHERE id = $1`, user).Scan(&updated)
+	if want := filepath.Join(user.String(), strconv.FormatInt(updated.UnixMicro(), 10)+".png"); len(files) != 1 || files[0] != want {
+		t.Fatalf("el archivo debe corresponder a avatar_updated_at:\n got %v\nwant %s", files, want)
+	}
+}
+
+func TestIdentity_ConcurrentReplacesAndRemovesWithRealPostgres_StayConsistent(t *testing.T) {
+	pool := newTestPool(t)
+	dir := t.TempDir()
+	svc := realService(t, pool, dir, users.NewRepository(pool))
+	a, b := createUser(t, pool), createUser(t, pool)
+	ctx := context.Background()
+
+	imagesFor := func(base int) [][]byte {
+		var out [][]byte
+		for i := range 5 {
+			out = append(out, pngBytes(t, base+i, base+i)) // mismo formato: el caso original
+		}
+		return append(out, jpegBytes(t))
+	}
+	uploaded := map[uuid.UUID][][]byte{a: imagesFor(4), b: imagesFor(30)}
+
+	var wg sync.WaitGroup
+	for round := range 6 {
+		for _, user := range []uuid.UUID{a, b} {
+			for i, img := range uploaded[user] {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if _, err := svc.SetAvatar(ctx, user, img); err != nil {
+						t.Errorf("reemplazo: %v", err)
+					}
+				}()
+				if (round+i)%4 == 0 {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						if _, err := svc.RemoveAvatar(ctx, user); err != nil {
+							t.Errorf("baja: %v", err)
+						}
+					}()
+				}
+			}
+		}
+	}
+	wg.Wait()
+
+	// Invariante: lo que la base referencia existe, es una de las imágenes SUBIDAS POR
+	// ESE usuario (nunca la de otro) y no hay archivos de más.
+	perUser := map[string]int{}
+	for _, f := range allFiles(t, dir) {
+		perUser[filepath.Dir(f)]++
+	}
+	for _, user := range []uuid.UUID{a, b} {
+		var hasPhoto bool
+		pool.QueryRow(ctx, `SELECT avatar_content_type IS NOT NULL FROM users WHERE id = $1`, user).Scan(&hasPhoto)
+		if !hasPhoto {
+			if perUser[user.String()] != 0 {
+				t.Fatalf("sin foto en la base no debe haber archivos de %s", user)
+			}
+			continue
+		}
+		if perUser[user.String()] != 1 {
+			t.Fatalf("con foto debe haber exactamente un archivo (hay %d)", perUser[user.String()])
+		}
+		avatar, err := svc.GetAvatar(ctx, user)
+		if err != nil {
+			t.Fatalf("la foto referenciada debe existir: %v", err)
+		}
+		found := false
+		for _, img := range uploaded[user] {
+			found = found || bytes.Equal(avatar.Data, img)
+		}
+		if !found {
+			t.Fatal("se sirvió una imagen que este usuario no subió")
+		}
+	}
+	for dirName := range perUser {
+		if dirName != a.String() && dirName != b.String() {
+			t.Fatalf("directorio inesperado: %s", dirName)
+		}
+	}
+}
+
+func TestIdentity_ALegacyPhotoKeepsWorkingAndIsMigratedOnTheFirstChange(t *testing.T) {
+	// Fotos guardadas por la versión anterior: <uuid>.<ext> junto al directorio base.
+	pool := newTestPool(t)
+	dir := t.TempDir()
+	svc := realService(t, pool, dir, users.NewRepository(pool))
+	user := createUser(t, pool)
+	ctx := context.Background()
+	legacy := pngBytes(t, 3, 3)
+	os.WriteFile(filepath.Join(dir, user.String()+".png"), legacy, 0o600)
+	pool.Exec(ctx, `UPDATE users SET avatar_content_type = 'image/png', avatar_updated_at = now() WHERE id = $1`, user)
+
+	if avatar, err := svc.GetAvatar(ctx, user); err != nil || !bytes.Equal(avatar.Data, legacy) {
+		t.Fatalf("la foto con el nombre antiguo debe seguir sirviéndose: %v", err)
+	}
+	next := pngBytes(t, 8, 8)
+	if _, err := svc.SetAvatar(ctx, user, next); err != nil {
+		t.Fatal(err)
+	}
+	if avatar, _ := svc.GetAvatar(ctx, user); !bytes.Equal(avatar.Data, next) {
+		t.Fatal("se sirve la nueva")
+	}
+	if files := allFiles(t, dir); len(files) != 1 || filepath.Dir(files[0]) != user.String() {
+		t.Fatalf("el archivo antiguo debe eliminarse y quedar el nuevo formato: %v", files)
 	}
 }

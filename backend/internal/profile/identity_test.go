@@ -14,7 +14,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -162,7 +164,22 @@ func TestDetectAvatar_RejectsTooLargeInBytesAndInPixels(t *testing.T) {
 
 // ---- almacenamiento ----
 
-func TestAvatarStore_SaveReadReplaceAndPrune(t *testing.T) {
+// userFiles lista los archivos de un usuario (rutas relativas al directorio base),
+// más los temporales sueltos: es todo lo que hay en el "volumen".
+func allFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(dir, path)
+			out = append(out, rel)
+		}
+		return nil
+	})
+	return out
+}
+
+func TestAvatarStore_SaveNeverOverwritesAndReadsBack(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewAvatarStore(dir)
 	if err != nil {
@@ -170,72 +187,117 @@ func TestAvatarStore_SaveReadReplaceAndPrune(t *testing.T) {
 	}
 	user := uuid.New()
 
-	if err := store.Save(user, "png", []byte("uno")); err != nil {
+	if err := store.Save(user, 100, "png", []byte("uno")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := store.Read(user, "png"); err != nil || string(got) != "uno" {
-		t.Fatalf("lectura: %q %v", got, err)
+	if err := store.Save(user, 100, "png", []byte("otro")); !errors.Is(err, ErrAvatarVersionExists) {
+		t.Fatalf("no debe sobrescribir una versión existente: %v", err)
 	}
-	// Reemplazo en el mismo formato: un solo archivo con el contenido nuevo.
-	store.Save(user, "png", []byte("dos"))
-	if got, _ := store.Read(user, "png"); string(got) != "dos" {
-		t.Fatalf("reemplazo: %q", got)
+	if got, err := store.Read(user, 100, "png"); err != nil || string(got) != "uno" {
+		t.Fatalf("el contenido original debe intacto: %q %v", got, err)
 	}
-	// Reemplazo en otro formato + Prune: queda solo el vigente.
-	store.Save(user, "jpg", []byte("tres"))
-	store.Prune(user, "jpg")
-	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 || entries[0].Name() != user.String()+".jpg" {
-		t.Fatalf("debe quedar solo <uuid>.jpg, hay %v", names(entries))
+	// Una versión nueva del mismo formato convive con la anterior hasta el Prune.
+	if err := store.Save(user, 101, "png", []byte("dos")); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := store.Read(user, "png"); !errors.Is(err, ErrNoAvatar) {
-		t.Fatalf("el png viejo no debe existir: %v", err)
+	if got, _ := store.Read(user, 100, "png"); string(got) != "uno" {
+		t.Fatalf("guardar la versión nueva no debe tocar la anterior: %q", got)
 	}
-	// Prune total (baja) e idempotencia.
-	store.Prune(user, "")
-	store.Prune(user, "")
-	store.Delete(user, "png")
-	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
-		t.Fatalf("no debe quedar ningún archivo: %v", names(entries))
+	if got, _ := store.Read(user, 101, "png"); string(got) != "dos" {
+		t.Fatalf("versión nueva: %q", got)
 	}
 }
 
-func names(entries []os.DirEntry) []string {
-	var out []string
-	for _, e := range entries {
-		out = append(out, e.Name())
+func TestAvatarStore_PruneKeepsOnlyTheCurrentVersion(t *testing.T) {
+	dir := t.TempDir()
+	store, _ := NewAvatarStore(dir)
+	user, other := uuid.New(), uuid.New()
+	store.Save(user, 1, "png", []byte("a"))
+	store.Save(user, 2, "png", []byte("b"))
+	store.Save(user, 3, "jpg", []byte("c"))
+	store.Save(other, 1, "png", []byte("ajeno"))
+	os.WriteFile(filepath.Join(dir, user.String()+".png"), []byte("antiguo"), 0o600) // nombre antiguo
+
+	store.Prune(user, 3, "jpg")
+
+	want := []string{filepath.Join(other.String(), "1.png"), filepath.Join(user.String(), "3.jpg")}
+	got := allFiles(t, dir)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("debe quedar solo la versión vigente y el archivo de otro usuario:\n got %v\nwant %v", got, want)
 	}
-	return out
+	// Prune total: sin archivos ni subdirectorio; el otro usuario no se toca.
+	store.Prune(user, 0, "")
+	store.Prune(user, 0, "") // idempotente
+	if got := allFiles(t, dir); len(got) != 1 || got[0] != filepath.Join(other.String(), "1.png") {
+		t.Fatalf("la baja solo afecta al usuario: %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, user.String())); !os.IsNotExist(err) {
+		t.Fatalf("el subdirectorio del usuario debe desaparecer: %v", err)
+	}
 }
 
-func TestAvatarStore_FilesAreNamedByUUIDAndPrivate(t *testing.T) {
+func TestAvatarStore_DeleteRemovesOnlyThatVersion(t *testing.T) {
+	store, _ := NewAvatarStore(t.TempDir())
+	user := uuid.New()
+	store.Save(user, 1, "png", []byte("a"))
+	store.Save(user, 2, "png", []byte("b"))
+	store.Delete(user, 2, "png")
+	store.Delete(user, 2, "png") // idempotente
+	if _, err := store.Read(user, 2, "png"); !errors.Is(err, ErrNoAvatar) {
+		t.Fatalf("la versión borrada no debe existir: %v", err)
+	}
+	if got, _ := store.Read(user, 1, "png"); string(got) != "a" {
+		t.Fatalf("la otra versión debe seguir: %q", got)
+	}
+}
+
+func TestAvatarStore_ReadsTheLegacyFileName(t *testing.T) {
 	dir := t.TempDir()
 	store, _ := NewAvatarStore(dir)
 	user := uuid.New()
-	store.Save(user, "png", []byte("x"))
+	os.WriteFile(filepath.Join(dir, user.String()+".jpg"), []byte("antigua"), 0o600)
+	if got, err := store.Read(user, 12345, "jpg"); err != nil || string(got) != "antigua" {
+		t.Fatalf("debe encontrar el archivo con el nombre antiguo: %q %v", got, err)
+	}
+}
 
-	info, err := os.Stat(filepath.Join(dir, user.String()+".png"))
-	if err != nil {
-		t.Fatal(err)
+func TestAvatarStore_FilesArePrivateAndNamedByServerValuesOnly(t *testing.T) {
+	dir := t.TempDir()
+	store, _ := NewAvatarStore(dir)
+	user := uuid.New()
+	store.Save(user, 42, "png", []byte("x"))
+
+	file := filepath.Join(dir, user.String(), "42.png")
+	info, err := os.Stat(file)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("archivo 0600: %v %v", info, err)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("permisos del archivo: %v", info.Mode().Perm())
+	if info, _ := os.Stat(filepath.Dir(file)); info.Mode().Perm() != 0o700 {
+		t.Fatalf("directorio del usuario 0700: %v", info.Mode().Perm())
 	}
-	// No quedan temporales.
-	for _, e := range mustReadDir(t, dir) {
-		if strings.HasPrefix(e.Name(), ".") {
-			t.Fatalf("archivo temporal olvidado: %s", e.Name())
+	for _, f := range allFiles(t, dir) {
+		if strings.Contains(f, tempPrefix) {
+			t.Fatalf("temporal olvidado: %s", f)
 		}
 	}
 }
 
-func mustReadDir(t *testing.T, dir string) []os.DirEntry {
-	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+func TestNewAvatarStore_SweepsLeftoverTemporariesAtStartup(t *testing.T) {
+	dir := t.TempDir()
+	user := uuid.New()
+	os.MkdirAll(filepath.Join(dir, user.String()), 0o700)
+	os.WriteFile(filepath.Join(dir, ".upload-1234"), []byte("a medias"), 0o600)     // proceso interrumpido
+	os.WriteFile(filepath.Join(dir, user.String(), "7.png"), []byte("foto"), 0o600) // foto legítima
+
+	if _, err := NewAvatarStore(dir); err != nil {
 		t.Fatal(err)
 	}
-	return entries
+	got := allFiles(t, dir)
+	if len(got) != 1 || got[0] != filepath.Join(user.String(), "7.png") {
+		t.Fatalf("solo debe sobrevivir la foto legítima: %v", got)
+	}
 }
 
 func TestNewAvatarStore_CreatesTheDirectoryAndRejectsEmptyPath(t *testing.T) {
@@ -273,6 +335,16 @@ func avatarService(t *testing.T, user users.User) (*Service, *fakeUsers, *Avatar
 	return NewService(fake, &fakeStore{}, &fakeFavorites{}, 5).WithAvatars(store), fake, store, dir
 }
 
+// servedBytes devuelve los bytes que hoy se sirven para el usuario.
+func servedBytes(t *testing.T, svc *Service, user uuid.UUID) []byte {
+	t.Helper()
+	avatar, err := svc.GetAvatar(context.Background(), user)
+	if err != nil {
+		t.Fatalf("la foto debe estar disponible: %v", err)
+	}
+	return avatar.Data
+}
+
 func TestService_DisplayName_FallbackAndUpdate(t *testing.T) {
 	svc, fake, _, _ := avatarService(t, users.User{Username: "mateo"})
 	ctx := context.Background()
@@ -288,13 +360,13 @@ func TestService_DisplayName_FallbackAndUpdate(t *testing.T) {
 	if err != nil || identity.DisplayName != "Mateo Sepich" || identity.Username != "mateo" {
 		t.Fatalf("actualización: %+v %v", identity, err)
 	}
-	if fake.user.Username != "mateo" {
+	if fake.stored().Username != "mateo" {
 		t.Fatalf("el username de autenticación no debe cambiar")
 	}
 
 	empty := ""
 	identity, _ = svc.UpdateDisplayName(ctx, user, &empty)
-	if identity.DisplayName != "mateo" || fake.user.DisplayName != nil {
+	if identity.DisplayName != "mateo" || fake.stored().DisplayName != nil {
 		t.Fatalf("un nombre vacío vuelve al username: %+v", identity)
 	}
 
@@ -325,53 +397,177 @@ func TestService_Avatar_UploadReplaceAcrossFormatsAndRemove(t *testing.T) {
 	if _, err := svc.SetAvatar(ctx, user, jpegBytes(t)); err != nil {
 		t.Fatal(err)
 	}
-	if got := names(mustReadDir(t, dir)); len(got) != 1 || got[0] != user.String()+".jpg" {
+	if got := allFiles(t, dir); len(got) != 1 || filepath.Ext(got[0]) != ".jpg" {
 		t.Fatalf("debe quedar solo el jpg: %v", got)
+	}
+	if !bytes.Equal(servedBytes(t, svc, user), jpegBytes(t)) {
+		t.Fatal("se debe servir el JPEG")
 	}
 
 	identity, err = svc.RemoveAvatar(ctx, user)
 	if err != nil || identity.HasAvatar {
 		t.Fatalf("baja: %+v %v", identity, err)
 	}
-	if len(mustReadDir(t, dir)) != 0 {
-		t.Fatal("la baja debe borrar el archivo")
+	if got := allFiles(t, dir); len(got) != 0 {
+		t.Fatalf("la baja debe borrar todo: %v", got)
 	}
 	if _, err := svc.RemoveAvatar(ctx, user); err != nil {
 		t.Fatalf("la baja es idempotente: %v", err)
 	}
 }
 
-func TestService_SetAvatar_InvalidFileChangesNothing(t *testing.T) {
+// El fallo original: mismo formato + PostgreSQL falla.
+func TestService_SameFormatReplace_DatabaseFailureKeepsThePreviousPhoto(t *testing.T) {
 	svc, fake, _, dir := avatarService(t, users.User{Username: "mateo"})
-	if _, err := svc.SetAvatar(context.Background(), uuid.New(), []byte("texto")); !errors.Is(err, ErrInvalidAvatar) {
-		t.Fatalf("esperado ErrInvalidAvatar: %v", err)
+	ctx := context.Background()
+	user := uuid.New()
+	original := pngBytes(t, 4, 4)
+	if _, err := svc.SetAvatar(ctx, user, original); err != nil {
+		t.Fatal(err)
 	}
-	if fake.user.AvatarContentType != nil || len(mustReadDir(t, dir)) != 0 {
-		t.Fatal("un archivo inválido no debe dejar rastro")
+	before := allFiles(t, dir)
+
+	fake.setAvatarErr = errors.New("postgres caído")
+	if _, err := svc.SetAvatar(ctx, user, pngBytes(t, 9, 9)); err == nil {
+		t.Fatal("debe propagar el error de la base")
+	}
+	fake.setAvatarErr = nil
+
+	if !bytes.Equal(servedBytes(t, svc, user), original) {
+		t.Fatal("la foto anterior debe seguir disponible y sin cambios")
+	}
+	if got := allFiles(t, dir); !slices.Equal(got, before) {
+		t.Fatalf("no deben quedar archivos nuevos, temporales ni obsoletos:\n antes   %v\n después %v", before, got)
+	}
+
+	// Y el sistema sigue siendo utilizable: el siguiente reemplazo sí funciona.
+	next := pngBytes(t, 7, 7)
+	if _, err := svc.SetAvatar(ctx, user, next); err != nil || !bytes.Equal(servedBytes(t, svc, user), next) {
+		t.Fatalf("un reemplazo posterior debe funcionar: %v", err)
+	}
+	if got := allFiles(t, dir); len(got) != 1 {
+		t.Fatalf("debe quedar un solo archivo: %v", got)
 	}
 }
 
-func TestService_SetAvatar_DatabaseFailureRestoresThePreviousState(t *testing.T) {
-	svc, fake, store, dir := avatarService(t, users.User{Username: "mateo"})
+func TestService_DifferentFormatReplace_DatabaseFailureKeepsThePreviousPhoto(t *testing.T) {
+	svc, fake, _, dir := avatarService(t, users.User{Username: "mateo"})
 	ctx := context.Background()
 	user := uuid.New()
-	if _, err := svc.SetAvatar(ctx, user, pngBytes(t, 4, 4)); err != nil {
-		t.Fatal(err)
-	}
+	original := pngBytes(t, 4, 4)
+	svc.SetAvatar(ctx, user, original)
+	before := allFiles(t, dir)
 
 	fake.setAvatarErr = errors.New("postgres caído")
 	if _, err := svc.SetAvatar(ctx, user, jpegBytes(t)); err == nil {
 		t.Fatal("debe propagar el error de la base")
 	}
-	// La foto anterior sigue intacta y el JPEG nuevo no quedó huérfano.
-	if got := names(mustReadDir(t, dir)); len(got) != 1 || got[0] != user.String()+".png" {
-		t.Fatalf("debe seguir solo el png original: %v", got)
+	if !bytes.Equal(servedBytes(t, svc, user), original) || !slices.Equal(allFiles(t, dir), before) {
+		t.Fatalf("la foto y el volumen deben quedar como estaban: %v", allFiles(t, dir))
 	}
-	if data, err := store.Read(user, "png"); err != nil || !bytes.Equal(data, pngBytes(t, 4, 4)) {
-		t.Fatalf("la foto anterior debe seguir sirviéndose: %v", err)
+}
+
+func TestService_FirstUpload_DatabaseFailureLeavesNothing(t *testing.T) {
+	svc, fake, _, dir := avatarService(t, users.User{Username: "mateo"})
+	fake.setAvatarErr = errors.New("postgres caído")
+	if _, err := svc.SetAvatar(context.Background(), uuid.New(), pngBytes(t, 4, 4)); err == nil {
+		t.Fatal("debe propagar el error de la base")
 	}
-	if fake.user.AvatarContentType == nil || *fake.user.AvatarContentType != "image/png" {
-		t.Fatal("la base debe seguir apuntando al png")
+	if got := allFiles(t, dir); len(got) != 0 {
+		t.Fatalf("una primera subida fallida no debe dejar archivos: %v", got)
+	}
+}
+
+func TestService_Remove_DatabaseFailureKeepsThePhoto(t *testing.T) {
+	svc, fake, _, dir := avatarService(t, users.User{Username: "mateo"})
+	ctx := context.Background()
+	user := uuid.New()
+	original := pngBytes(t, 4, 4)
+	svc.SetAvatar(ctx, user, original)
+	before := allFiles(t, dir)
+
+	fake.clearErr = errors.New("postgres caído")
+	if _, err := svc.RemoveAvatar(ctx, user); err == nil {
+		t.Fatal("debe propagar el error de la base")
+	}
+	if !bytes.Equal(servedBytes(t, svc, user), original) || !slices.Equal(allFiles(t, dir), before) {
+		t.Fatal("si la base falla, la foto debe seguir disponible")
+	}
+}
+
+// PostgreSQL aplicó el cambio pero devolvió error (se cortó al responder): no se
+// debe borrar el archivo que la base ahora referencia.
+func TestService_AmbiguousDatabaseError_NeverDeletesTheReferencedFile(t *testing.T) {
+	svc, fake, _, dir := avatarService(t, users.User{Username: "mateo"})
+	ctx := context.Background()
+	user := uuid.New()
+	svc.SetAvatar(ctx, user, pngBytes(t, 4, 4))
+
+	fake.setAvatarAppliedThenErr = errors.New("conexión cortada al responder")
+	replacement := pngBytes(t, 8, 8)
+	if _, err := svc.SetAvatar(ctx, user, replacement); err != nil {
+		t.Fatalf("el cambio sí se aplicó: se toma como éxito: %v", err)
+	}
+	fake.setAvatarAppliedThenErr = nil
+	if !bytes.Equal(servedBytes(t, svc, user), replacement) {
+		t.Fatal("la base referencia la foto nueva y debe estar disponible")
+	}
+	if got := allFiles(t, dir); len(got) != 1 {
+		t.Fatalf("debe quedar solo la vigente: %v", got)
+	}
+}
+
+// PostgreSQL falla y además no se puede consultar el estado real: se prefiere
+// conservar el archivo nuevo antes que arriesgar una referencia rota.
+func TestService_UnknownOutcome_KeepsTheNewFileAndTheNextChangeCleansUp(t *testing.T) {
+	svc, fake, _, dir := avatarService(t, users.User{Username: "mateo"})
+	ctx := context.Background()
+	user := uuid.New()
+	original := pngBytes(t, 4, 4)
+	svc.SetAvatar(ctx, user, original)
+
+	fake.setAvatarErr = errors.New("postgres caído")
+	fake.failFindAfterSetAvatar = true
+	if _, err := svc.SetAvatar(ctx, user, pngBytes(t, 6, 6)); err == nil {
+		t.Fatal("debe propagar el error")
+	}
+	fake.setAvatarErr, fake.failFindAfterSetAvatar, fake.setAvatarFailed = nil, false, false
+
+	if !bytes.Equal(servedBytes(t, svc, user), original) {
+		t.Fatal("la foto anterior debe seguir disponible")
+	}
+	if len(allFiles(t, dir)) != 2 {
+		t.Fatalf("se conserva el archivo nuevo por prudencia: %v", allFiles(t, dir))
+	}
+	if _, err := svc.SetAvatar(ctx, user, pngBytes(t, 5, 5)); err != nil {
+		t.Fatal(err)
+	}
+	if got := allFiles(t, dir); len(got) != 1 {
+		t.Fatalf("el siguiente cambio elimina lo obsoleto: %v", got)
+	}
+}
+
+func TestService_LegacyFileIsServedAndCleanedOnTheFirstChange(t *testing.T) {
+	ct, updated := "image/png", time.Now().UTC().Truncate(time.Microsecond)
+	svc, _, _, dir := avatarService(t, users.User{Username: "mateo", AvatarContentType: &ct, AvatarUpdatedAt: &updated})
+	user := uuid.New()
+	legacy := pngBytes(t, 3, 3)
+	os.WriteFile(filepath.Join(dir, user.String()+".png"), legacy, 0o600) // formato de la versión anterior
+
+	if !bytes.Equal(servedBytes(t, svc, user), legacy) {
+		t.Fatal("una foto guardada con el nombre antiguo debe seguir sirviéndose")
+	}
+	next := pngBytes(t, 5, 5)
+	if _, err := svc.SetAvatar(context.Background(), user, next); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(servedBytes(t, svc, user), next) {
+		t.Fatal("se sirve la nueva")
+	}
+	for _, f := range allFiles(t, dir) {
+		if f == user.String()+".png" {
+			t.Fatalf("el archivo con el nombre antiguo debe eliminarse: %v", allFiles(t, dir))
+		}
 	}
 }
 
@@ -380,6 +576,296 @@ func TestService_GetAvatar_MissingFileIsTreatedAsNoAvatar(t *testing.T) {
 	svc, _, _, _ := avatarService(t, users.User{Username: "mateo", AvatarContentType: &ct, AvatarUpdatedAt: &now})
 	if _, err := svc.GetAvatar(context.Background(), uuid.New()); !errors.Is(err, ErrNoAvatar) {
 		t.Fatalf("la base apunta a un archivo inexistente: %v", err)
+	}
+}
+
+func TestService_SetAvatar_InvalidFileChangesNothing(t *testing.T) {
+	svc, fake, _, dir := avatarService(t, users.User{Username: "mateo"})
+	if _, err := svc.SetAvatar(context.Background(), uuid.New(), []byte("texto")); !errors.Is(err, ErrInvalidAvatar) {
+		t.Fatalf("esperado ErrInvalidAvatar: %v", err)
+	}
+	if fake.stored().AvatarContentType != nil || len(allFiles(t, dir)) != 0 {
+		t.Fatal("un archivo inválido no debe dejar rastro")
+	}
+}
+
+func TestNextAvatarVersion_IsStrictlyIncreasing(t *testing.T) {
+	future := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	if got := nextAvatarVersion(&future); !got.After(future) {
+		t.Fatalf("debe superar a la anterior aunque el reloj vaya atrasado: %v", got)
+	}
+	if got := nextAvatarVersion(nil); got.IsZero() || got.Nanosecond()%1000 != 0 {
+		t.Fatalf("microsegundos: %v", got)
+	}
+}
+
+// ---- concurrencia ----
+
+// consistent verifica el invariante central: lo que la base referencia existe en
+// disco, es EXACTAMENTE una de las imágenes subidas, y no hay nada más.
+func assertConsistent(t *testing.T, svc *Service, fake *fakeUsers, dir string, user uuid.UUID, uploaded [][]byte) {
+	t.Helper()
+	row := fake.stored()
+	files := allFiles(t, dir)
+	if row.AvatarContentType == nil {
+		if len(files) != 0 {
+			t.Fatalf("sin foto en la base no debe haber archivos: %v", files)
+		}
+		return
+	}
+	if len(files) != 1 {
+		t.Fatalf("con foto debe haber exactamente un archivo: %v", files)
+	}
+	served := servedBytes(t, svc, user)
+	for _, u := range uploaded {
+		if bytes.Equal(served, u) {
+			return
+		}
+	}
+	t.Fatalf("lo servido no coincide con ninguna imagen subida (corrupción)")
+}
+
+func TestService_ConcurrentReplacesAndRemovesOfTheSameUser_LeaveAConsistentState(t *testing.T) {
+	svc, fake, _, dir := avatarService(t, users.User{Username: "mateo"})
+	fake.delay = time.Millisecond // ensancha la ventana de carrera
+	ctx := context.Background()
+	user := uuid.New()
+
+	var uploaded [][]byte
+	for i := range 6 {
+		uploaded = append(uploaded, pngBytes(t, 4+i, 4+i))
+	}
+	uploaded = append(uploaded, jpegBytes(t))
+
+	var wg sync.WaitGroup
+	for round := range 8 {
+		for i, img := range uploaded {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := svc.SetAvatar(ctx, user, img); err != nil {
+					t.Errorf("reemplazo: %v", err)
+				}
+			}()
+			if (round+i)%5 == 0 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if _, err := svc.RemoveAvatar(ctx, user); err != nil {
+						t.Errorf("baja: %v", err)
+					}
+				}()
+			}
+		}
+	}
+	wg.Wait()
+	assertConsistent(t, svc, fake, dir, user, uploaded)
+
+	// Tras el caos, un reemplazo y una baja normales siguen funcionando.
+	last := pngBytes(t, 20, 20)
+	if _, err := svc.SetAvatar(ctx, user, last); err != nil || !bytes.Equal(servedBytes(t, svc, user), last) {
+		t.Fatalf("reemplazo posterior: %v", err)
+	}
+	svc.RemoveAvatar(ctx, user)
+	assertConsistent(t, svc, fake, dir, user, nil)
+}
+
+func TestService_ConcurrentReplacesWithRandomDatabaseFailures_StayConsistent(t *testing.T) {
+	svc, fake, _, dir := avatarService(t, users.User{Username: "mateo"})
+	ctx := context.Background()
+	user := uuid.New()
+	var uploaded [][]byte
+	for i := range 8 {
+		uploaded = append(uploaded, pngBytes(t, 3+i, 3+i)) // todas del mismo formato: el caso original
+	}
+	// La base falla de forma intermitente, sin aplicar el cambio.
+	flaky := &flakyUsers{fakeUsers: fake}
+	svc.users = flaky
+
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			svc.SetAvatar(ctx, user, uploaded[i%len(uploaded)])
+		}()
+	}
+	wg.Wait()
+	flaky.stopFailing()
+	assertConsistent(t, svc, fake, dir, user, uploaded)
+}
+
+// flakyUsers hace fallar SetAvatar en llamadas alternas.
+type flakyUsers struct {
+	*fakeUsers
+	mu    sync.Mutex
+	calls int
+	off   bool
+}
+
+func (f *flakyUsers) SetAvatar(ctx context.Context, id uuid.UUID, ct string, at time.Time) (users.User, error) {
+	f.mu.Lock()
+	f.calls++
+	fail := !f.off && f.calls%2 == 0
+	f.mu.Unlock()
+	if fail {
+		return users.User{}, errors.New("postgres intermitente")
+	}
+	return f.fakeUsers.SetAvatar(ctx, id, ct, at)
+}
+
+func (f *flakyUsers) stopFailing() { f.mu.Lock(); f.off = true; f.mu.Unlock() }
+
+func TestService_ConcurrentReadersNeverSeeAMissingOrCorruptPhotoWhileItIsReplaced(t *testing.T) {
+	svc, _, _, _ := avatarService(t, users.User{Username: "mateo"})
+	ctx := context.Background()
+	user := uuid.New()
+	var uploaded [][]byte
+	for i := range 5 {
+		uploaded = append(uploaded, pngBytes(t, 4+i, 4+i))
+	}
+	svc.SetAvatar(ctx, user, uploaded[0])
+
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				avatar, err := svc.GetAvatar(ctx, user)
+				if err != nil {
+					t.Errorf("un lector no debe ver un error mientras se reemplaza: %v", err)
+					return
+				}
+				found := false
+				for _, u := range uploaded {
+					found = found || bytes.Equal(avatar.Data, u)
+				}
+				if !found {
+					t.Error("un lector recibió bytes que no son de ninguna versión")
+					return
+				}
+			}
+		}()
+	}
+	for i := range 60 {
+		if _, err := svc.SetAvatar(ctx, user, uploaded[i%len(uploaded)]); err != nil {
+			t.Errorf("reemplazo: %v", err)
+		}
+	}
+	close(stop)
+	readers.Wait()
+}
+
+func TestService_ConcurrentChangesOfDifferentUsersDoNotInterfere(t *testing.T) {
+	dir := t.TempDir()
+	store, _ := NewAvatarStore(dir)
+	fakes := map[uuid.UUID]*fakeUsers{}
+	var svcs []*Service
+	var ids []uuid.UUID
+	var images [][]byte
+	for i := range 6 {
+		id := uuid.New()
+		ids = append(ids, id)
+		images = append(images, pngBytes(t, 4+i, 4+i))
+		fake := &fakeUsers{user: users.User{Username: "u"}, delay: time.Millisecond}
+		fakes[id] = fake
+		svcs = append(svcs, NewService(fake, &fakeStore{}, &fakeFavorites{}, 5).WithAvatars(store)) // mismo volumen
+	}
+
+	var wg sync.WaitGroup
+	for round := range 10 {
+		for i := range ids {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				svcs[i].SetAvatar(context.Background(), ids[i], pngBytes(t, 30+round, 30+round))
+				svcs[i].SetAvatar(context.Background(), ids[i], images[i])
+			}()
+		}
+	}
+	wg.Wait()
+
+	for i, id := range ids {
+		if got := servedBytes(t, svcs[i], id); !bytes.Equal(got, images[i]) && len(got) == 0 {
+			t.Fatalf("usuario %d sin foto", i)
+		}
+	}
+	// Un archivo por usuario, todos bajo su propio subdirectorio.
+	files := allFiles(t, dir)
+	if len(files) != len(ids) {
+		t.Fatalf("un archivo por usuario: %v", files)
+	}
+	for _, f := range files {
+		found := false
+		for _, id := range ids {
+			found = found || filepath.Dir(f) == id.String()
+		}
+		if !found {
+			t.Fatalf("archivo fuera del subdirectorio de un usuario: %s", f)
+		}
+	}
+	// Dar de baja a uno no afecta a los demás.
+	svcs[0].RemoveAvatar(context.Background(), ids[0])
+	if len(allFiles(t, dir)) != len(ids)-1 {
+		t.Fatalf("la baja de un usuario solo elimina su archivo: %v", allFiles(t, dir))
+	}
+}
+
+func TestUserLocks_SerializePerUserAndReleaseTheMap(t *testing.T) {
+	var locks userLocks
+	a, b := uuid.New(), uuid.New()
+
+	var inside, maxInside int32
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer locks.lock(a)()
+			mu.Lock()
+			inside++
+			maxInside = max(maxInside, inside)
+			mu.Unlock()
+			time.Sleep(time.Millisecond)
+			mu.Lock()
+			inside--
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if maxInside != 1 {
+		t.Fatalf("dos operaciones del mismo usuario no deben solaparse (máx. %d)", maxInside)
+	}
+
+	// Usuarios distintos no se bloquean entre sí.
+	unlockA := locks.lock(a)
+	acquired := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished) // después de liberar el candado (los defer corren al revés)
+		defer locks.lock(b)()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+	case <-time.After(5 * time.Second):
+		t.Fatal("el candado de un usuario no debe bloquear a otro")
+	}
+	<-finished // el candado de b ya se liberó: sin esta espera la comprobación de abajo es una carrera
+	unlockA()
+
+	locks.mu.Lock()
+	defer locks.mu.Unlock()
+	if len(locks.entries) != 0 {
+		t.Fatalf("el mapa de candados debe vaciarse: %d", len(locks.entries))
 	}
 }
 

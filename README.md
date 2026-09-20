@@ -388,12 +388,25 @@ Docker (`avatars_data`, montado en `/data/avatars` solo en la API; se puede
 cambiar con `AVATAR_DIR`). PostgreSQL guarda únicamente los metadatos en
 `users` (`display_name`, `avatar_content_type`, `avatar_updated_at`).
 
-- El archivo se llama `<uuid del usuario>.<jpg|png>`: el UUID sale del token y
-  la extensión de una tabla cerrada. Nada que escriba el usuario llega a la ruta.
-- Cada usuario tiene como máximo un archivo. Se escribe de forma atómica
-  (temporal + `rename`), la base se actualiza después y solo entonces se borran los
-  archivos viejos; si la base falla se deshace lo escrito. Así, reemplazar o
-  eliminar no deja copias antiguas.
+- Cada versión de la foto es un archivo **nuevo**:
+  `<AVATAR_DIR>/<uuid del usuario>/<versión>.<jpg|png>`. El UUID sale del token, la
+  versión es el `avatar_updated_at` (en microsegundos) y la extensión sale de una
+  tabla cerrada: nada que escriba el usuario llega a la ruta, y cada usuario tiene
+  su propio subdirectorio. Las fotos guardadas con el nombre antiguo
+  (`<uuid>.<ext>`) se siguen sirviendo y se eliminan en el primer cambio.
+- **Consistencia ante fallos:** un reemplazo nunca sobrescribe el archivo anterior
+  (ni siquiera del mismo formato). Orden: se escribe el archivo nuevo (temporal +
+  `rename`), se actualiza PostgreSQL y **solo después** se borran las versiones
+  viejas. Si la base falla, se borra únicamente lo nuevo y la foto anterior sigue
+  disponible sin cambios. Si la base devuelve error pero sí aplicó el cambio, se
+  consulta el estado real y no se borra el archivo que ella referencia. Si la baja
+  falla en la base, el archivo se conserva. Los temporales huérfanos (`.upload-*`)
+  se eliminan al arrancar la API.
+- **Concurrencia:** los reemplazos y bajas de un mismo usuario se ejecutan de a uno
+  (candado por usuario en la API); los de usuarios distintos, en paralelo. El
+  candado es de proceso: vale con una sola instancia de la API (la arquitectura
+  actual). Con varias instancias habría que pasarlo a la base (por ejemplo, un
+  advisory lock de PostgreSQL).
 - Permisos `0700` en el directorio y `0600` en los archivos. La API los sirve
   siempre a través de la ruta autenticada: el directorio no se expone por HTTP ni
   se monta en nginx.
