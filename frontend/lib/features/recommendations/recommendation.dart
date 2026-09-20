@@ -50,6 +50,7 @@ class RecommendationRequest {
     required this.createdAt,
     this.attempts = 0,
     this.recommendation,
+    this.feedback,
   });
 
   factory RecommendationRequest.fromJson(Map<String, dynamic> json) =>
@@ -63,6 +64,7 @@ class RecommendationRequest {
             : RecommendedMovie.fromJson(
                 json['recommendation'] as Map<String, dynamic>,
               ),
+        feedback: json['feedback'] as bool?,
       );
 
   final String requestId;
@@ -70,6 +72,20 @@ class RecommendationRequest {
   final int attempts;
   final DateTime createdAt;
   final RecommendedMovie? recommendation;
+
+  /// Opinión del usuario: true "me interesa", false "no me interesa", null sin
+  /// opinión.
+  final bool? feedback;
+
+  /// La misma solicitud con otra opinión (null la retira).
+  RecommendationRequest withFeedback(bool? value) => RecommendationRequest(
+    requestId: requestId,
+    status: status,
+    attempts: attempts,
+    createdAt: createdAt,
+    recommendation: recommendation,
+    feedback: value,
+  );
 }
 
 /// Parámetros opcionales de una solicitud. [mood] y [duration] son valores de

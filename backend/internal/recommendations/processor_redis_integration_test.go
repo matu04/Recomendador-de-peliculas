@@ -72,6 +72,7 @@ func newRedisRig(repo processorRepository, queue *RedisQueue) *redisRig {
 	}
 	r.p = NewProcessor(ProcessorDeps{
 		Preferences: &fakePreferences{}, Genres: &fakeGenres{},
+		Watched: &fakeWatched{}, Feedback: &fakeFeedback{},
 		Repo:      repo,
 		Queue:     queue,
 		Likes:     r.likes,

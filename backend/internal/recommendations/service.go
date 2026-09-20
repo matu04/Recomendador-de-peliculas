@@ -19,6 +19,10 @@ var ErrEnqueueFailed = errors.New("no se pudo encolar la solicitud")
 // manual. El detalle es interno: nunca se expone al cliente.
 var ErrInconsistentState = errors.New("solicitud COMPLETED sin recomendación")
 
+// ErrNotCompleted indica que se intentó dar feedback sobre una solicitud que
+// todavía no tiene recomendación (o que falló).
+var ErrNotCompleted = errors.New("la solicitud no tiene una recomendación completada")
+
 // NotEnoughFavoritesError indica que el usuario todavía no tiene las favoritas
 // mínimas para solicitar una recomendación. No se crea ninguna solicitud.
 type NotEnoughFavoritesError struct {
@@ -39,6 +43,8 @@ type serviceRepository interface {
 	MarkFailed(ctx context.Context, id uuid.UUID, lastError string) (bool, error)
 	GetByIDForUser(ctx context.Context, id, userID uuid.UUID) (RequestView, error)
 	ListByUser(ctx context.Context, userID uuid.UUID, limit int) ([]RequestView, error)
+	SetFeedback(ctx context.Context, requestID, userID uuid.UUID, interested bool) (bool, error)
+	ClearFeedback(ctx context.Context, requestID, userID uuid.UUID) error
 }
 
 type serviceQueue interface {
@@ -130,4 +136,42 @@ func (s *Service) ListRequests(ctx context.Context, userID uuid.UUID) ([]Request
 
 func violatesInvariant(view RequestView) bool {
 	return view.Status == StatusCompleted && view.Recommendation == nil
+}
+
+// SetFeedback registra o cambia la opinión del usuario sobre la recomendación de
+// una solicitud. Solo se admite sobre una solicitud propia y COMPLETED: ajena o
+// inexistente es ErrNotFound (no se distinguen) y en otro estado, ErrNotCompleted.
+// No modifica la solicitud ni la recomendación: el historial queda intacto.
+func (s *Service) SetFeedback(ctx context.Context, userID, requestID uuid.UUID, interested bool) error {
+	if err := s.requireCompleted(ctx, userID, requestID); err != nil {
+		return err
+	}
+	ok, err := s.repo.SetFeedback(ctx, requestID, userID, interested)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ClearFeedback retira la opinión (idempotente). Aplica las mismas reglas de
+// pertenencia y estado que SetFeedback.
+func (s *Service) ClearFeedback(ctx context.Context, userID, requestID uuid.UUID) error {
+	if err := s.requireCompleted(ctx, userID, requestID); err != nil {
+		return err
+	}
+	return s.repo.ClearFeedback(ctx, requestID, userID)
+}
+
+func (s *Service) requireCompleted(ctx context.Context, userID, requestID uuid.UUID) error {
+	view, err := s.repo.GetByIDForUser(ctx, requestID, userID)
+	if err != nil {
+		return err
+	}
+	if view.Status != StatusCompleted {
+		return ErrNotCompleted
+	}
+	return nil
 }

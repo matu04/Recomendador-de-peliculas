@@ -30,6 +30,24 @@ type fakeService struct {
 	listErr    error
 	listUserID uuid.UUID
 	listCalls  int
+
+	feedbackErr        error
+	feedbackUserID     uuid.UUID
+	feedbackRequestID  uuid.UUID
+	feedbackInterested []bool // un elemento por SetFeedback
+	clearCalls         int
+}
+
+func (f *fakeService) SetFeedback(ctx context.Context, userID, requestID uuid.UUID, interested bool) error {
+	f.feedbackUserID, f.feedbackRequestID = userID, requestID
+	f.feedbackInterested = append(f.feedbackInterested, interested)
+	return f.feedbackErr
+}
+
+func (f *fakeService) ClearFeedback(ctx context.Context, userID, requestID uuid.UUID) error {
+	f.feedbackUserID, f.feedbackRequestID = userID, requestID
+	f.clearCalls++
+	return f.feedbackErr
 }
 
 func (f *fakeService) CreateRequest(ctx context.Context, userID uuid.UUID, params RequestParams) (Request, error) {

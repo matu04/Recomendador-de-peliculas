@@ -166,6 +166,23 @@ class RecommendationController extends Notifier<RecommendationFlow> {
     _startPolling();
   }
 
+  /// Guarda la opinión sobre una recomendación (null la retira) y la refleja en
+  /// el resultado en pantalla y en el historial. Si el backend falla, no cambia
+  /// nada y el error llega a quien llamó.
+  Future<void> setFeedback(String requestId, bool? interested) async {
+    final repository = ref.read(recommendationsRepositoryProvider);
+    if (interested == null) {
+      await repository.clearFeedback(requestId);
+    } else {
+      await repository.setFeedback(requestId, interested: interested);
+    }
+    final current = state.request;
+    if (current != null && current.requestId == requestId) {
+      state = state.copyWith(request: current.withFeedback(interested));
+    }
+    ref.invalidate(recommendationHistoryProvider);
+  }
+
   /// Descarta el resultado (o el error) y vuelve al formulario.
   void reset() {
     _timer?.cancel();

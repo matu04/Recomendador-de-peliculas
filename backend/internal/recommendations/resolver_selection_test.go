@@ -34,7 +34,7 @@ func cand(id int, title, releaseDate string, votes int, genres ...int) movies.Se
 func resolveWith(t *testing.T, picker *recordingPicker, candidates []movies.SearchCandidate, s Suggestion, liked []likes.Like, avoided ...int) (Recommendation, error, *fakeSearcher) {
 	t.Helper()
 	searcher := &fakeSearcher{candidates: candidates}
-	rec, err := newResolver(searcher, picker.pick).Resolve(t.Context(), s, liked, avoided)
+	rec, err := newResolver(searcher, picker.pick).Resolve(t.Context(), s, exclusionsOf(liked), avoided)
 	return rec, err, searcher
 }
 
@@ -179,7 +179,7 @@ func TestSelection_DefaultRandomSource_PicksAmongTheValidCandidates(t *testing.T
 	cands := []movies.SearchCandidate{cand(1, "Mother", "2009-01-01", 5), cand(2, "Mother", "2009-02-01", 5)}
 	seen := map[int]bool{}
 	for i := 0; i < 60; i++ {
-		rec, err := NewResolver(&fakeSearcher{candidates: cands}).Resolve(t.Context(), suggestionOf("Mother", 2009), nil, nil)
+		rec, err := NewResolver(&fakeSearcher{candidates: cands}).Resolve(t.Context(), suggestionOf("Mother", 2009), Exclusions{}, nil)
 		if err != nil {
 			t.Fatalf("error inesperado: %v", err)
 		}

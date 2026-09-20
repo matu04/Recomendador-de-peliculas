@@ -45,9 +45,18 @@ func likeIDs(ids ...int) []likes.Like {
 	return result
 }
 
+// exclusionsOf convierte favoritas en exclusiones (por ID).
+func exclusionsOf(liked []likes.Like) Exclusions {
+	var ex Exclusions
+	for _, l := range liked {
+		ex.FavoriteIDs = append(ex.FavoriteIDs, l.TMDBMovieID)
+	}
+	return ex
+}
+
 func resolve(t *testing.T, candidates []movies.SearchCandidate, s Suggestion, liked []likes.Like) (Recommendation, error) {
 	t.Helper()
-	return NewResolver(&fakeSearcher{candidates: candidates}).Resolve(context.Background(), s, liked, nil)
+	return NewResolver(&fakeSearcher{candidates: candidates}).Resolve(context.Background(), s, exclusionsOf(liked), nil)
 }
 
 func suggestionOf(title string, year int) Suggestion {
@@ -75,7 +84,7 @@ func TestResolver_Resolve_UnambiguousMatch(t *testing.T) {
 func TestResolver_Resolve_SendsTrimmedTitleToTMDB(t *testing.T) {
 	searcher := &fakeSearcher{candidates: []movies.SearchCandidate{candidate(78, "Blade Runner", "1982-06-25")}}
 
-	_, err := NewResolver(searcher).Resolve(context.Background(), suggestionOf("  Blade Runner ", 1982), nil, nil)
+	_, err := NewResolver(searcher).Resolve(context.Background(), suggestionOf("  Blade Runner ", 1982), Exclusions{}, nil)
 	if err != nil {
 		t.Fatalf("error inesperado: %v", err)
 	}
@@ -140,7 +149,7 @@ func TestResolver_Resolve_NoResults(t *testing.T) {
 func TestResolver_Resolve_EmptyTitle_DoesNotCallTMDB(t *testing.T) {
 	for _, title := range []string{"", "   ", "!!!"} {
 		searcher := &fakeSearcher{}
-		_, err := NewResolver(searcher).Resolve(context.Background(), suggestionOf(title, 1999), nil, nil)
+		_, err := NewResolver(searcher).Resolve(context.Background(), suggestionOf(title, 1999), Exclusions{}, nil)
 		if !errors.Is(err, ErrMovieNotResolved) {
 			t.Errorf("título %q: se esperaba ErrMovieNotResolved, fue %v", title, err)
 		}
@@ -386,7 +395,7 @@ func TestResolver_Resolve_TMDBErrors_AreDistinguishable(t *testing.T) {
 	temporary := fmt.Errorf("%w: status 503", movies.ErrUpstream)
 	permanent := fmt.Errorf("%w: status 401: %w", movies.ErrUpstream, movies.ErrUpstreamPermanent)
 
-	_, err := NewResolver(&fakeSearcher{err: temporary}).Resolve(context.Background(), suggestionOf("Fight Club", 1999), nil, nil)
+	_, err := NewResolver(&fakeSearcher{err: temporary}).Resolve(context.Background(), suggestionOf("Fight Club", 1999), Exclusions{}, nil)
 	if !errors.Is(err, movies.ErrUpstream) || errors.Is(err, movies.ErrUpstreamPermanent) {
 		t.Errorf("error temporal: debe ser ErrUpstream y no permanente, fue %v", err)
 	}
@@ -394,7 +403,7 @@ func TestResolver_Resolve_TMDBErrors_AreDistinguishable(t *testing.T) {
 		t.Errorf("un fallo de TMDB no es 'no resuelta' ni 'ya likeada': %v", err)
 	}
 
-	_, err = NewResolver(&fakeSearcher{err: permanent}).Resolve(context.Background(), suggestionOf("Fight Club", 1999), nil, nil)
+	_, err = NewResolver(&fakeSearcher{err: permanent}).Resolve(context.Background(), suggestionOf("Fight Club", 1999), Exclusions{}, nil)
 	if !errors.Is(err, movies.ErrUpstream) || !errors.Is(err, movies.ErrUpstreamPermanent) {
 		t.Errorf("error definitivo: debe ser ErrUpstream y ErrUpstreamPermanent, fue %v", err)
 	}
@@ -407,7 +416,7 @@ func TestResolver_Resolve_CallerContextDone_PropagatesContextError(t *testing.T)
 	cancel()
 	searcher := &fakeSearcher{err: fmt.Errorf("%w: context canceled", movies.ErrUpstream)}
 
-	_, err := NewResolver(searcher).Resolve(ctx, suggestionOf("Fight Club", 1999), nil, nil)
+	_, err := NewResolver(searcher).Resolve(ctx, suggestionOf("Fight Club", 1999), Exclusions{}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("se esperaba context.Canceled, fue %v", err)
 	}
@@ -472,7 +481,7 @@ const (
 func resolveWithAvoided(t *testing.T, candidates []movies.SearchCandidate, liked []likes.Like, avoided ...int) (Recommendation, error, *fakeSearcher) {
 	t.Helper()
 	searcher := &fakeSearcher{candidates: candidates}
-	rec, err := NewResolver(searcher).Resolve(context.Background(), Suggestion{Title: "Alien", ReleaseYear: 1979, Reasoning: "motivo"}, liked, avoided)
+	rec, err := NewResolver(searcher).Resolve(context.Background(), Suggestion{Title: "Alien", ReleaseYear: 1979, Reasoning: "motivo"}, exclusionsOf(liked), avoided)
 	return rec, err, searcher
 }
 

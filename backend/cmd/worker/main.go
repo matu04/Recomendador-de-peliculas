@@ -13,6 +13,7 @@ import (
 	"backend/internal/movies"
 	"backend/internal/profile"
 	"backend/internal/recommendations"
+	"backend/internal/watched"
 )
 
 func main() {
@@ -67,10 +68,13 @@ func main() {
 	if base := customBaseURL("GROQ_BASE_URL"); base != "" {
 		groq = recommendations.NewGroqProviderWithBaseURL(groqKey, model, base)
 	}
+	recommendationRepo := recommendations.NewRepository(pool)
 	processor := recommendations.NewProcessor(recommendations.ProcessorDeps{
-		Repo:        recommendations.NewRepository(pool),
+		Repo:        recommendationRepo,
 		Queue:       recommendations.NewRedisQueue(rdb),
 		Likes:       likes.NewRepository(pool),
+		Watched:     watched.NewRepository(pool),
+		Feedback:    recommendationRepo,
 		Preferences: profile.NewRepository(pool),
 		Genres:      movies.NewService(tmdb).WithGenreCache(movies.NewRedisGenreCache(rdb)),
 		Suggester:   groq,

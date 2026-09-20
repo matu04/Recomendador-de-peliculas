@@ -6,6 +6,7 @@ import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/poster_image.dart';
 import '../../l10n/app_localizations.dart';
 import '../favorites/favorites_controller.dart';
+import '../watched/watched_controls.dart';
 import 'movie.dart';
 import 'movie_detail.dart';
 import 'movies_repository.dart';
@@ -205,6 +206,10 @@ class _Layout extends ConsumerWidget {
               );
             }
           },
+        ),
+        const SizedBox(height: AppSpacing.md),
+        WatchedControls(
+          movie: Movie(id: movieId, title: title, posterPath: posterPath),
         ),
       ],
     );

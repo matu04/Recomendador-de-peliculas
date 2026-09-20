@@ -11,7 +11,6 @@ import (
 	"time"
 	"unicode"
 
-	"backend/internal/likes"
 	"backend/internal/movies"
 )
 
@@ -43,6 +42,14 @@ var (
 	// título.
 	ErrAlreadyLiked = errors.New("la película sugerida ya está en los likes del usuario")
 
+	// ErrAlreadyWatched indica que la película resuelta ya está entre las vistas
+	// del usuario (por tmdb_movie_id).
+	ErrAlreadyWatched = errors.New("la película sugerida ya fue vista por el usuario")
+
+	// ErrNotInterested indica que el usuario marcó "no me interesa" sobre la
+	// película resuelta en una recomendación anterior (por tmdb_movie_id).
+	ErrNotInterested = errors.New("el usuario marcó que la película sugerida no le interesa")
+
 	// ErrAvoidedGenre indica que la película resuelta pertenece a un género que
 	// el usuario pidió evitar. La comparación es por ID de género de TMDB.
 	ErrAvoidedGenre = errors.New("la película sugerida pertenece a un género que el usuario quiere evitar")
@@ -52,6 +59,14 @@ var (
 	// no se acepta.
 	ErrGenresUnverifiable = errors.New("no se pueden verificar los géneros de la película sugerida")
 )
+
+// Exclusions son las películas que no se pueden recomendar, todas por ID de TMDB
+// (nunca por título): favoritas, vistas y las marcadas "no me interesa".
+type Exclusions struct {
+	FavoriteIDs      []int
+	WatchedIDs       []int
+	NotInterestedIDs []int
+}
 
 // movieSearcher es lo único que el Resolver necesita de TMDB. Se define del
 // lado consumidor (como en movies.Service) para testear sin red;
@@ -93,7 +108,8 @@ func newResolver(search movieSearcher, pick func(n int) int) *Resolver {
 //     `original_title`, y texto idéntico antes que solo normalizado. Un candidato
 //     de un nivel peor nunca reemplaza a uno mejor.
 //  2. Restricciones: dentro de ese nivel se descartan los candidatos que ya son
-//     favoritos y los que incumplen los géneros a evitar (o no permiten
+//     favoritos, ya fueron vistos o el usuario marcó "no me interesa" (todo por
+//     ID de TMDB), y los que incumplen los géneros a evitar (o no permiten
 //     verificarlos, si hay géneros a evitar). Si TODOS los del mejor nivel quedan
 //     descartados, se rechaza la sugerencia: no se cae a un nivel peor, porque
 //     sería entregar otra película distinta de la que el modelo propuso.
@@ -103,8 +119,9 @@ func newResolver(search movieSearcher, pick func(n int) int) *Resolver {
 //
 // Errores posibles:
 //   - ErrMovieNotResolved: ningún candidato identificado.
-//   - ErrAlreadyLiked, ErrAvoidedGenre o ErrGenresUnverifiable: había candidatos
-//     identificados pero todos quedaron descartados (en ese orden de prioridad).
+//   - ErrAlreadyLiked, ErrAlreadyWatched, ErrNotInterested, ErrAvoidedGenre o
+//     ErrGenresUnverifiable: había candidatos identificados pero todos quedaron
+//     descartados (en ese orden de prioridad).
 //   - un error que envuelve movies.ErrUpstream si TMDB falló; si además
 //     envuelve movies.ErrUpstreamPermanent es definitivo (credenciales,
 //     parámetros), y si no, temporal.
@@ -112,7 +129,7 @@ func newResolver(search movieSearcher, pick func(n int) int) *Resolver {
 //
 // El Recommendation devuelto toma tmdb_movie_id, title y poster_path de TMDB
 // (fuente de verdad) y conserva el reasoning de la Suggestion tal cual.
-func (r *Resolver) Resolve(ctx context.Context, suggestion Suggestion, liked []likes.Like, avoidedGenreIDs []int) (Recommendation, error) {
+func (r *Resolver) Resolve(ctx context.Context, suggestion Suggestion, exclusions Exclusions, avoidedGenreIDs []int) (Recommendation, error) {
 	wantedTitle := normalizeTitle(suggestion.Title)
 	if wantedTitle == "" {
 		return Recommendation{}, ErrMovieNotResolved
@@ -132,7 +149,7 @@ func (r *Resolver) Resolve(ctx context.Context, suggestion Suggestion, liked []l
 		return Recommendation{}, ErrMovieNotResolved
 	}
 
-	valid, exclusion := applyRestrictions(tier, liked, avoidedGenreIDs)
+	valid, exclusion := applyRestrictions(tier, exclusions, avoidedGenreIDs)
 	if len(valid) == 0 {
 		return Recommendation{}, exclusion
 	}
@@ -224,11 +241,16 @@ func identify(candidates []movies.SearchCandidate, rawTitle, wantedTitle string,
 
 // applyRestrictions separa los candidatos válidos de los descartados. Si no
 // queda ninguno válido, devuelve el motivo de exclusión de mayor prioridad
-// (favorita, luego género a evitar, luego géneros no verificables).
-func applyRestrictions(tier []match, liked []likes.Like, avoidedGenreIDs []int) (valid []match, exclusion error) {
+// (favorita, vista, no me interesa, género a evitar, géneros no verificables).
+// Solo los válidos llegan a chooseAmong: un excluido nunca entra al sorteo.
+func applyRestrictions(tier []match, exclusions Exclusions, avoidedGenreIDs []int) (valid []match, exclusion error) {
 	rank := func(err error) int {
 		switch err {
 		case ErrAlreadyLiked:
+			return 5
+		case ErrAlreadyWatched:
+			return 4
+		case ErrNotInterested:
 			return 3
 		case ErrAvoidedGenre:
 			return 2
@@ -237,7 +259,7 @@ func applyRestrictions(tier []match, liked []likes.Like, avoidedGenreIDs []int) 
 		}
 	}
 	for _, m := range tier {
-		reason := restriction(m, liked, avoidedGenreIDs)
+		reason := restriction(m, exclusions, avoidedGenreIDs)
 		if reason == nil {
 			valid = append(valid, m)
 			continue
@@ -250,12 +272,15 @@ func applyRestrictions(tier []match, liked []likes.Like, avoidedGenreIDs []int) 
 }
 
 // restriction devuelve por qué un candidato no puede entregarse, o nil si puede.
-func restriction(m match, liked []likes.Like, avoidedGenreIDs []int) error {
-	// Favoritas: por ID de TMDB, nunca por título.
-	for _, l := range liked {
-		if l.TMDBMovieID == m.ID {
-			return ErrAlreadyLiked
-		}
+func restriction(m match, exclusions Exclusions, avoidedGenreIDs []int) error {
+	// Por ID de TMDB, nunca por título.
+	switch {
+	case slices.Contains(exclusions.FavoriteIDs, m.ID):
+		return ErrAlreadyLiked
+	case slices.Contains(exclusions.WatchedIDs, m.ID):
+		return ErrAlreadyWatched
+	case slices.Contains(exclusions.NotInterestedIDs, m.ID):
+		return ErrNotInterested
 	}
 	// Géneros a evitar. Sin géneros a evitar no hay restricción (y la falta de
 	// metadatos no bloquea). Con ellos, la película debe poder verificarse: si TMDB

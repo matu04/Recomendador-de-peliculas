@@ -45,6 +45,18 @@ class RecommendationsRepository {
     }
   }
 
+  /// Registra o cambia la opinión sobre la recomendación de la solicitud.
+  Future<void> setFeedback(String requestId, {required bool interested}) async {
+    await _api.put(
+      '/recommendations/$requestId/feedback',
+      body: {'interested': interested},
+    );
+  }
+
+  /// Retira la opinión.
+  Future<void> clearFeedback(String requestId) =>
+      _api.delete('/recommendations/$requestId/feedback');
+
   RecommendationRequest _parse(Map<String, dynamic> json) {
     try {
       return RecommendationRequest.fromJson(json);

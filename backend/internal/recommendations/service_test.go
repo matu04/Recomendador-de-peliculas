@@ -25,6 +25,21 @@ type fakeRepository struct {
 	getCalledUserID  uuid.UUID
 	listCalledUserID uuid.UUID
 	listCalledLimit  int
+
+	setFeedbackOK     bool
+	setFeedbackErr    error
+	setFeedbackCalls  int
+	clearFeedbackCall int
+}
+
+func (f *fakeRepository) SetFeedback(ctx context.Context, requestID, userID uuid.UUID, interested bool) (bool, error) {
+	f.setFeedbackCalls++
+	return f.setFeedbackOK, f.setFeedbackErr
+}
+
+func (f *fakeRepository) ClearFeedback(ctx context.Context, requestID, userID uuid.UUID) error {
+	f.clearFeedbackCall++
+	return nil
 }
 
 func (f *fakeRepository) Create(ctx context.Context, userID uuid.UUID, params RequestParams) (Request, error) {

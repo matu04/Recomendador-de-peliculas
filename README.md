@@ -17,7 +17,8 @@ Implementado y verificado hasta el momento:
 - Infraestructura local con Docker Compose: PostgreSQL, Redis y la API,
   con healthchecks y volumen persistente para PostgreSQL.
 - Esquema inicial de PostgreSQL (`users`, `movie_likes`,
-  `recommendation_requests`, `recommendations`, `recommendation_feedback`)
+  `recommendation_requests`, `recommendations`, `recommendation_feedback` y
+  `movie_watches`)
   gestionado con migraciones versionadas (`golang-migrate`), aplicadas
   automáticamente al levantar el entorno.
 - Autenticación inicial: registro y login con username/password
@@ -60,9 +61,13 @@ Implementado y verificado hasta el momento:
   (`docker-compose.fake.yml`): recorre el flujo completo sin claves y sin
   consumir cuota. Ver **Tests**.
 
-Todavía no están: películas vistas y puntuaciones, el feedback "me interesa /
-no me interesa" y la foto de perfil (Mi perfil conserva su espacio). El
-menú de ajustes muestra "cambiar contraseña" como próximamente.
+- Películas vistas, puntuaciones de 1 a 5 y feedback "me interesa / no me
+  interesa" sobre las recomendaciones. Excluyen películas de futuras
+  recomendaciones y alimentan el prompt. Ver **Películas vistas y
+  puntuaciones** y **Feedback sobre una recomendación** más abajo.
+
+Todavía no está la foto de perfil (Mi perfil conserva su espacio). El menú de
+ajustes muestra "cambiar contraseña" como próximamente.
 
 ## Requisitos
 
@@ -261,6 +266,39 @@ Respuestas de error:
 - `400 Bad Request` si `tmdb_movie_id` no es un entero positivo, o si
   (en `PUT`) `title` falta o queda vacío tras quitar espacios.
 
+## Películas vistas y puntuaciones
+
+Requieren `Authorization: Bearer <jwt>`; el `user_id` sale siempre del token.
+Viven en su propia tabla (`movie_watches`), independiente de las favoritas.
+
+```bash
+# Marcar como vista (sin puntuar) o puntuar de 1 a 5 (lo que también la marca como vista)
+curl -X PUT http://localhost:8080/api/v1/watched/603 \
+  -H "Authorization: Bearer <jwt>" -H "Content-Type: application/json" \
+  -d '{"title":"The Matrix","poster_path":"/aOIuZAjPaRIE6CMzbazvcHuHXDc.jpg","rating":5}'
+
+curl -X DELETE http://localhost:8080/api/v1/watched/603/rating -H "Authorization: Bearer <jwt>"  # solo la puntuación
+curl -X DELETE http://localhost:8080/api/v1/watched/603        -H "Authorization: Bearer <jwt>"  # de vistas, con su puntuación
+curl http://localhost:8080/api/v1/watched                      -H "Authorization: Bearer <jwt>"
+```
+
+Reglas:
+
+- `PUT` recibe `title` (obligatorio), `poster_path` (opcional) y `rating`
+  (opcional, entero de 1 a 5). **Sin `rating` conserva la puntuación que ya
+  hubiera**; con `rating` la crea o la cambia en la misma fila. Puntuar implica
+  marcar como vista. Una película puede estar vista sin puntuar.
+- `DELETE .../rating` quita solo la puntuación y la película sigue vista.
+- `DELETE /watched/{id}` quita de vistas y **elimina también la puntuación**
+  (no queda una nota huérfana; si se vuelve a marcar, empieza sin puntuar).
+- Ambos `DELETE` son idempotentes (`204`). `GET` devuelve
+  `{"watched":[{"tmdb_movie_id","title","poster_path","rating","created_at","updated_at"}]}`
+  (`rating` es `null` si no está puntuada), la más reciente primero.
+- Favoritas y vistas son independientes: una película puede estar en ambas y
+  quitar una nunca modifica la otra.
+- `400` si `tmdb_movie_id` no es un entero positivo, si falta `title` o si
+  `rating` no está entre 1 y 5 (también lo impide un `CHECK` en PostgreSQL).
+
 ## Perfil y preferencias
 
 Todo cuelga de `/me`: el usuario sale siempre del token y no existe ningún
@@ -340,7 +378,17 @@ los géneros preferidos y a evitar (por nombre, en el idioma de la solicitud; lo
 IDs se traducen con la lista de TMDB, que se cachea, ver más abajo), la descripción de gustos y los
 parámetros de la solicitud. No se envía ningún dato de identidad (ni username
 ni ids). El idioma de la explicación sale de `locale` y la película sugerida
-se sigue resolviendo contra TMDB y excluyendo por ID las favoritas.
+se sigue resolviendo contra TMDB y excluyendo por ID las favoritas, las vistas y
+las marcadas "no me interesa".
+
+También se le cuentan las señales de gusto, todas acotadas para controlar el
+tamaño del prompt: películas vistas (hasta 30), puntuadas con 4-5 estrellas
+(señal positiva, hasta 15), puntuadas con 1-2 estrellas (señal negativa, hasta
+15), recomendaciones anteriores que le interesaron (hasta 10) y las que marcó
+"no me interesa" (hasta 15). Las de 3 estrellas no aportan señal, aunque siguen
+figurando entre las vistas. Es solo una orientación para el modelo: **las
+exclusiones las verifica el backend por ID** (ver abajo), no dependen de que
+Groq obedezca.
 
 Los textos escritos por el usuario (títulos de favoritas, descripción y nota)
 son **datos no confiables**: se sanitizan (una sola línea, sin caracteres de
@@ -365,6 +413,15 @@ restricciones: los candidatos excluidos no entran al sorteo. Si no queda ningún
 candidato válido, el intento se descarta y se usa el siguiente dentro del
 límite configurado.
 
+**Exclusiones por ID:** no se puede recomendar una película favorita, vista ni
+marcada "no me interesa". Se comprueban en el backend, dentro del mejor nivel de
+identificación y **antes** del desempate, así que ninguna excluida participa en
+el sorteo. Se leen en cada intento: si el usuario cambia o retira un feedback
+mientras la solicitud se reintenta, el siguiente intento ya lo refleja. "Me
+interesa" es solo una señal positiva: no excluye ni agrega la película a
+favoritas o vistas. Quitar solo la puntuación de una vista no la libera (sigue
+vista); quitar de vistas o retirar el "no me interesa" sí.
+
 **Géneros a evitar:** además de pedirlos en el prompt, el worker los verifica
 con los `genre_ids` que TMDB ya informa en los resultados de búsqueda (sin
 llamadas extra). Si el usuario **no** evita ningún género, la falta de metadatos
@@ -373,7 +430,7 @@ se entrega; si evita géneros y TMDB no informó ninguno para la película, no s
 puede verificar y tampoco se entrega. En ambos casos es un fallo reintentable
 que cuenta como un intento más (no se superan los intentos configurados) y el
 siguiente intento le pide al modelo no repetir los títulos ya descartados
-(favoritos, sin resolver o de un género a evitar). Si se agotan los intentos, la
+(favoritos, vistos, "no me interesa", sin resolver o de un género a evitar). Si se agotan los intentos, la
 solicitud termina `FAILED`. No se hacen llamadas de detalle a TMDB solo para
 obtener géneros.
 
@@ -403,12 +460,15 @@ clave se puede borrar sin pérdida.
     "title": "The Matrix",
     "poster_path": "/aOIuZAjPaRIE6CMzbazvcHuHXDc.jpg",
     "reasoning": "..."
-  }
+  },
+  "feedback": null
 }
 ```
 
 - `recommendation` **siempre está presente**: es `null` en cualquier
   estado distinto de `COMPLETED`.
+- `feedback` también: `true` ("me interesa"), `false` ("no me interesa") o
+  `null` (sin opinión, o sin recomendación).
 - `poster_path` es relativo (como lo entrega TMDB) y puede ser `null`:
   el cliente debe anteponer la URL base de imágenes de TMDB.
 - `404 Not Found` si la solicitud no existe **o** pertenece a otro
@@ -419,6 +479,28 @@ clave se puede borrar sin pérdida.
   dominio (no debería ocurrir: `Complete` guarda ambas en una sola
   transacción): se registra en el log y la respuesta es un `500` con el
   error genérico, sin detalles.
+
+### Feedback sobre una recomendación
+
+```bash
+curl -X PUT http://localhost:8080/api/v1/recommendations/<request_id>/feedback \
+  -H "Authorization: Bearer <jwt>" -H "Content-Type: application/json" \
+  -d '{"interested":false}'            # true = "me interesa", false = "no me interesa"
+
+curl -X DELETE http://localhost:8080/api/v1/recommendations/<request_id>/feedback \
+  -H "Authorization: Bearer <jwt>"     # retira la opinión
+```
+
+- No pide ninguna explicación. `PUT` es un upsert: elegir de nuevo cambia la
+  opinión (`200` con `{"request_id","feedback"}`); `DELETE` es idempotente (`204`).
+- Solo sobre una solicitud **propia** y `COMPLETED`: ajena o inexistente da `404`
+  (no se distingue) y en otro estado `409`. Falta o tipo inválido de
+  `interested`, o campos desconocidos: `400`.
+- Se guarda en `recommendation_feedback` (una fila por recomendación) y **no
+  modifica la solicitud ni la recomendación**: el historial queda intacto.
+- Si la misma película tiene feedback en varias recomendaciones, prevalece el
+  último cambio. "No me interesa" excluye la película de futuras recomendaciones
+  por su ID de TMDB; cambiarlo a "me interesa" o retirarlo levanta esa exclusión.
 
 ### Historial
 
@@ -655,9 +737,17 @@ con TMDB ni con Groq, y no contiene claves.
   con forma de póster. Se verificó con imágenes locales, no con el CDN real. El proxy mantiene la
   verificación TLS (`proxy_ssl_verify on`, profundidad 3) y su resolver DNS
   usa `ipv6=off` solo para ese proxy.
+- **Vistas, puntuaciones y feedback:** la ficha de una película permite marcarla
+  como vista, quitarla de vistas, puntuarla de 1 a 5 estrellas (lo que la marca
+  como vista) y quitar solo la puntuación. Antes de quitar de vistas una película
+  puntuada se avisa: "Quitar de vistas también eliminará tu puntuación". El
+  estado de la ficha se obtiene cruzando `GET /likes` y `GET /watched` (no se
+  agregan campos de usuario a `GET /movies/{id}`). El resultado de una
+  recomendación ofrece "Me interesa" / "No me interesa"; tocar la opción elegida
+  la retira y tocar la otra la cambia.
 - **Mi perfil:** usuario, preferencias (con edición), favoritas (con quitar),
-  historial de recomendaciones y un espacio reservado para las películas vistas
-  y puntuaciones. Los ajustes (cuenta, idioma y cierre de sesión) están en el
+  películas vistas con su puntuación editable, e historial de recomendaciones
+  con su feedback (editable o retirable desde cada fila). Los ajustes (cuenta, idioma y cierre de sesión) están en el
   menú de la cabecera del perfil.
 - **Idiomas:** español (por defecto) e inglés, con cadenas en
   `frontend/lib/l10n/*.arb`. Las clases de localización se generan solas
@@ -703,7 +793,9 @@ nota de la solicitud: `#500` (falla la primera vez con un error temporal y se
 reintenta), `#429` (límite de uso con `Retry-After`), `#slow` (tarda 6
 segundos), `#invalid` (error definitivo) `#unknown` (sugiere una película que
 TMDB no conoce), `#twins` (dos películas homónimas indistinguibles, resuelve
-por sorteo) o `#nogenre` (película sin géneros informados). Los contadores de
+por sorteo), `#nogenre` (película sin géneros informados) o `#stubborn` (sugiere
+siempre "Blade Runner 2049" aunque el prompt la liste como vista o "no me
+interesa": comprueba que el backend excluye por su cuenta). Los contadores de
 llamadas a los proveedores falsos están en `/debug/stats`. El prompt recibido se puede ver con
 `docker compose exec fakeproviders wget -qO- http://127.0.0.1:9090/debug/last-prompt`.
 

@@ -14,9 +14,12 @@ import '../movies/movie_detail_dialog.dart';
 import '../movies/movies_repository.dart';
 import '../preferences/preferences.dart';
 import '../preferences/preferences_repository.dart';
+import '../recommendations/feedback_buttons.dart';
 import '../recommendations/recommendation.dart';
 import '../recommendations/recommendations_repository.dart';
 import '../recommendations/status_pill.dart';
+import '../watched/watched_controller.dart';
+import '../watched/watched_controls.dart';
 
 /// Mensaje de sección que no pudo cargarse, con reintento.
 class _SectionError extends StatelessWidget {
@@ -231,35 +234,71 @@ class FavoritesSection extends ConsumerWidget {
   }
 }
 
-/// Estructura reservada para las películas vistas y sus puntuaciones (llega en
-/// un bloque posterior).
-class WatchedSection extends StatelessWidget {
+/// Películas vistas con su puntuación, editable desde aquí. Quitar de vistas
+/// avisa antes si la película tiene puntuación, porque se elimina con ella.
+class WatchedSection extends ConsumerWidget {
   const WatchedSection({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
+    final watched = ref.watch(watchedControllerProvider);
+
     return AppCard(
       key: const Key('profile_watched'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SectionHeader(title: l10n.profileWatchedTitle),
-          Row(
-            children: [
-              const Icon(
-                Icons.star_border_rounded,
-                color: AppColors.textSecondary,
-              ),
-              const SizedBox(width: AppSpacing.md),
-              Expanded(
-                child: Text(
-                  l10n.profileWatchedSoon,
-                  style: Theme.of(context).textTheme.bodyMedium
-                      ?.copyWith(color: AppColors.textSecondary),
-                ),
-              ),
-            ],
+          watched.when(
+            loading: () => const LinearProgressIndicator(),
+            error: (_, _) => _SectionError(
+              errorKey: const Key('watched_error'),
+              message: l10n.profileLoadError,
+              onRetry: () => ref.invalidate(watchedControllerProvider),
+            ),
+            data: (items) => items.isEmpty
+                ? Text(l10n.profileWatchedEmpty, key: const Key('no_watched'))
+                : Column(
+                    children: [
+                      for (final w in items)
+                        ListTile(
+                          key: Key('profile_watched_${w.tmdbMovieId}'),
+                          contentPadding: EdgeInsets.zero,
+                          leading: SizedBox(
+                            width: 36,
+                            child: PosterImage(
+                              posterPath: w.posterPath,
+                              size: PosterSize.w185,
+                              radius: AppRadius.sm,
+                            ),
+                          ),
+                          title: Text(
+                            w.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: WatchedRatingRow(item: w),
+                          onTap: () => showMovieDetailDialog(
+                            context,
+                            movieId: w.tmdbMovieId,
+                            title: w.title,
+                            posterPath: w.posterPath,
+                          ),
+                          trailing: IconButton(
+                            key: Key('remove_watched_${w.tmdbMovieId}'),
+                            tooltip: l10n.detailRemoveWatched,
+                            icon: const Icon(Icons.visibility_off_outlined),
+                            onPressed: () => confirmAndUnwatch(
+                              context,
+                              ref,
+                              movieId: w.tmdbMovieId,
+                              hasRating: w.rating != null,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
           ),
         ],
       ),
@@ -350,6 +389,13 @@ class _HistoryTile extends StatelessWidget {
           ],
         ),
       ),
+      trailing: movie == null
+          ? null
+          : FeedbackButtons(
+              requestId: item.requestId,
+              feedback: item.feedback,
+              compact: true,
+            ),
       onTap: movie == null
           ? null
           : () => showMovieDetailDialog(

@@ -169,12 +169,9 @@ void main() {
           find.byKey(const Key('profile_favorite_329865')),
           findsOneWidget,
         );
-        // Estructura reservada.
+        // Vistas: sin ninguna, la sección lo indica.
         expect(find.byKey(const Key('profile_watched')), findsOneWidget);
-        expect(
-          find.textContaining('puntúalas de 1 a 5 estrellas'),
-          findsOneWidget,
-        );
+        expect(find.byKey(const Key('no_watched')), findsOneWidget);
       },
     );
 

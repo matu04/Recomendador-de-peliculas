@@ -24,7 +24,11 @@ class RecommendationSection extends ConsumerWidget {
     if (request != null) {
       return switch (request.status) {
         RecommendationStatus.completed when request.recommendation != null =>
-          RecommendationResultCard(movie: request.recommendation!),
+          RecommendationResultCard(
+            requestId: request.requestId,
+            movie: request.recommendation!,
+            feedback: request.feedback,
+          ),
         RecommendationStatus.completed ||
         RecommendationStatus.failed => const RecommendationFailedCard(),
         _ => RecommendationProgressCard(flow: flow),

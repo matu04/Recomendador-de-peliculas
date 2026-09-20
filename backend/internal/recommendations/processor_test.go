@@ -16,6 +16,7 @@ import (
 	"backend/internal/likes"
 	"backend/internal/movies"
 	"backend/internal/profile"
+	"backend/internal/watched"
 )
 
 // ---------------------------------------------------------------------------
@@ -183,6 +184,26 @@ func (f *fakeLikes) ListByUser(ctx context.Context, userID uuid.UUID) ([]likes.L
 	return f.list, f.err
 }
 
+// fakeWatched y fakeFeedback no registran eventos: las secuencias del log de los
+// tests existentes no cambian.
+type fakeWatched struct {
+	list []watched.Watch
+	err  error
+}
+
+func (f *fakeWatched) ListByUser(ctx context.Context, userID uuid.UUID) ([]watched.Watch, error) {
+	return f.list, f.err
+}
+
+type fakeFeedback struct {
+	list []FeedbackEntry
+	err  error
+}
+
+func (f *fakeFeedback) ListFeedbackByUser(ctx context.Context, userID uuid.UUID) ([]FeedbackEntry, error) {
+	return f.list, f.err
+}
+
 type suggestStep struct {
 	suggestion Suggestion
 	err        error
@@ -251,14 +272,16 @@ type fakeResolver struct {
 	calls       int
 	suggestions []Suggestion
 	avoided     [][]int
+	exclusions  []Exclusions
 }
 
-func (f *fakeResolver) Resolve(ctx context.Context, s Suggestion, liked []likes.Like, avoidedGenreIDs []int) (Recommendation, error) {
+func (f *fakeResolver) Resolve(ctx context.Context, s Suggestion, exclusions Exclusions, avoidedGenreIDs []int) (Recommendation, error) {
 	f.log.add("resolve")
 	step := f.steps[min(f.calls, len(f.steps)-1)]
 	f.calls++
 	f.suggestions = append(f.suggestions, s)
 	f.avoided = append(f.avoided, avoidedGenreIDs)
+	f.exclusions = append(f.exclusions, exclusions)
 	if step.hook != nil {
 		step.hook()
 	}
@@ -286,6 +309,8 @@ type harness struct {
 	repo      *fakeProcessorRepository
 	queue     *fakeProcessorQueue
 	likes     *fakeLikes
+	watched   *fakeWatched
+	feedback  *fakeFeedback
 	groq      *fakeSuggester
 	prefs     *fakePreferences
 	genres    *fakeGenres
@@ -314,6 +339,8 @@ func newHarness(t *testing.T) *harness {
 		forceFalse: map[string]bool{},
 	}
 	h.queue = &fakeProcessorQueue{log: log, claimID: h.requestID, claimOK: true}
+	h.watched = &fakeWatched{}
+	h.feedback = &fakeFeedback{}
 	h.likes = &fakeLikes{log: log, list: []likes.Like{{TMDBMovieID: 603, Title: "The Matrix"}, {TMDBMovieID: 11, Title: "Star Wars"}}}
 	h.groq = &fakeSuggester{log: log, steps: []suggestStep{{suggestion: goodSuggestion}}}
 	h.resolver = &fakeResolver{log: log, steps: []resolveStep{{rec: goodRecommend}}}
@@ -322,7 +349,7 @@ func newHarness(t *testing.T) *harness {
 	h.genres = &fakeGenres{}
 
 	h.p = NewProcessor(ProcessorDeps{
-		Repo: h.repo, Queue: h.queue, Likes: h.likes,
+		Repo: h.repo, Queue: h.queue, Likes: h.likes, Watched: h.watched, Feedback: h.feedback,
 		Preferences: h.prefs, Genres: h.genres,
 		Suggester: h.groq, Resolver: h.resolver, Limiter: h.limiter,
 	})

@@ -129,12 +129,30 @@
   "profileFavoritesTitle": "Favorite movies",
   "profileNoFavorites": "You have no favorites yet.",
   "profileWatchedTitle": "Watched movies and ratings",
-  "profileWatchedSoon": "Coming soon: mark the movies you have watched and rate them from 1 to 5 stars.",
   "profileHistoryTitle": "Recommendation history",
   "profileHistoryEmpty": "You have not requested any recommendations yet.",
   "profileHistoryError": "Could not load the history.",
   "profileLoadError": "Could not load this section.",
   "profileStats": "{favorites, plural, =0{No favorites} =1{1 favorite} other{{favorites} favorites}}",
   "editPreferencesTitle": "Edit preferences",
-  "recoProgressTitle": "Preparing your recommendation"
+  "recoProgressTitle": "Preparing your recommendation",
+  "cancelButton": "Cancel",
+  "detailMarkWatched": "Mark as watched",
+  "detailRemoveWatched": "Remove from watched",
+  "detailYourRating": "Your rating",
+  "detailClearRating": "Remove rating",
+  "ratingStarTooltip": "Rate {stars} out of 5",
+  "@ratingStarTooltip": {
+    "placeholders": {
+      "stars": {
+        "type": "int"
+      }
+    }
+  },
+  "unwatchConfirmTitle": "Remove from watched?",
+  "unwatchConfirmBody": "Removing from watched will also delete your rating.",
+  "unwatchConfirmAction": "Remove from watched",
+  "profileWatchedEmpty": "You haven't marked any movies as watched yet.",
+  "feedbackInterested": "I'm interested",
+  "feedbackNotInterested": "Not interested"
 }

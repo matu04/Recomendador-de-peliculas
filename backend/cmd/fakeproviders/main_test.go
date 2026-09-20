@@ -77,6 +77,15 @@ func TestChat_TwinsAndNoGenreBehaviors(t *testing.T) {
 	}
 }
 
+func TestChat_StubbornIgnoresTheListsInThePrompt(t *testing.T) {
+	prompt := "Películas que ya vio (no las recomiendes): \"Blade Runner 2049\"\nNota: #stubborn"
+	for i := 0; i < 3; i++ {
+		if _, got := chat(t, newServer(), "", prompt); !strings.Contains(got, "Blade Runner 2049") {
+			t.Fatalf("#stubborn repite siempre la misma película: %s", got)
+		}
+	}
+}
+
 func TestSearch_ReportsVoteCountAndEmptyGenresForTheGenreLessFilm(t *testing.T) {
 	s := newServer()
 	req := httptest.NewRequest(http.MethodGet, "/3/search/movie?query=gemelas", nil)

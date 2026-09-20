@@ -52,9 +52,13 @@ class FakeApi {
     this.failGenres = false,
     this.failSearch = false,
     this.failLikes = false,
+    this.failWatched = false,
+    this.failFeedback = false,
     Iterable<Map<String, dynamic>> initialRequests = const [],
+    Iterable<Map<String, dynamic>> initialWatched = const [],
   }) {
     requests.addAll(initialRequests);
+    watched.addAll(initialWatched);
     for (final id in favoriteIds) {
       final movie = catalog.firstWhere(
         (m) => m.$1 == id,
@@ -78,7 +82,12 @@ class FakeApi {
   bool failGenres;
   bool failSearch;
   bool failLikes;
+  bool failWatched;
+  bool failFeedback;
   final likes = <Map<String, dynamic>>[];
+
+  /// Vistas del servidor (la más reciente primero), con su puntuación o null.
+  final watched = <Map<String, dynamic>>[];
 
   // ---- recomendaciones ----
   /// Historial del servidor, la solicitud más reciente primero.
@@ -206,6 +215,9 @@ class FakeApi {
         );
       case 'GET /api/v1/likes':
         return _json(200, {'likes': likes});
+      case 'GET /api/v1/watched':
+        if (failWatched) return _json(500, {'error': 'error interno'});
+        return _json(200, {'watched': watched});
       case 'POST /api/v1/recommendations':
         return _createRecommendation();
       case 'GET /api/v1/recommendations':
@@ -213,6 +225,17 @@ class FakeApi {
           return _json(500, {'error': 'error interno'});
         }
         return _json(200, {'requests': requests});
+    }
+
+    final watchedMatch = RegExp(r'^/api/v1/watched/(\d+)(/rating)?$')
+        .firstMatch(request.url.path);
+    if (watchedMatch != null) {
+      return _watchedChange(request, watchedMatch);
+    }
+    final feedbackMatch = RegExp(r'^/api/v1/recommendations/([\w-]+)/feedback$')
+        .firstMatch(request.url.path);
+    if (feedbackMatch != null) {
+      return _feedbackChange(request, feedbackMatch.group(1)!);
     }
 
     final requestMatch = RegExp(r'^/api/v1/recommendations/([\w-]+)$')
@@ -250,6 +273,57 @@ class FakeApi {
     return _json(404, {'error': 'no encontrado'});
   }
 
+  /// PUT/DELETE /watched/{id} y DELETE /watched/{id}/rating con las mismas
+  /// reglas que el backend: puntuar marca como vista, PUT sin rating conserva la
+  /// nota y quitar de vistas borra la fila (y su nota).
+  http.Response _watchedChange(http.Request request, RegExpMatch match) {
+    if (failWatched) return _json(500, {'error': 'error interno'});
+    final id = int.parse(match.group(1)!);
+    final index = watched.indexWhere((w) => w['tmdb_movie_id'] == id);
+    final ratingOnly = match.group(2) != null;
+    if (request.method == 'PUT') {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      final previous = index >= 0 ? watched.removeAt(index) : null;
+      watched.insert(0, {
+        'tmdb_movie_id': id,
+        'title': body['title'],
+        'poster_path': body['poster_path'],
+        'rating': body['rating'] ?? previous?['rating'],
+      });
+      return _json(200, watched.first);
+    }
+    if (request.method == 'DELETE') {
+      if (ratingOnly) {
+        if (index >= 0) watched[index]['rating'] = null;
+      } else if (index >= 0) {
+        watched.removeAt(index);
+      }
+      return http.Response('', 204);
+    }
+    return _json(404, {'error': 'no encontrado'});
+  }
+
+  http.Response _feedbackChange(http.Request request, String requestId) {
+    if (failFeedback) return _json(500, {'error': 'error interno'});
+    final item = requests
+        .where((r) => r['request_id'] == requestId)
+        .firstOrNull;
+    if (item == null) return _json(404, {'error': 'solicitud no encontrada'});
+    if (request.method == 'PUT') {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      item['feedback'] = body['interested'];
+      return _json(200, {
+        'request_id': requestId,
+        'feedback': item['feedback'],
+      });
+    }
+    if (request.method == 'DELETE') {
+      item['feedback'] = null;
+      return http.Response('', 204);
+    }
+    return _json(404, {'error': 'no encontrado'});
+  }
+
   http.Response _createRecommendation() {
     if (createNetworkFailure) {
       throw http.ClientException('sin red');
@@ -268,6 +342,7 @@ class FakeApi {
       'created_at': now,
       'updated_at': now,
       'recommendation': null,
+      'feedback': null,
     });
     return _json(202, {'request_id': id, 'status': 'PENDING'});
   }
@@ -349,6 +424,7 @@ class FakeApi {
     Map<String, dynamic>? recommendation,
     DateTime? createdAt,
     int attempts = 1,
+    bool? feedback,
   }) {
     final at = (createdAt ?? DateTime.now()).toUtc().toIso8601String();
     return {
@@ -359,6 +435,7 @@ class FakeApi {
       'created_at': at,
       'updated_at': at,
       'recommendation': recommendation,
+      'feedback': feedback,
     };
   }
 

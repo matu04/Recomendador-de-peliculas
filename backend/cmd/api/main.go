@@ -15,6 +15,7 @@ import (
 	"backend/internal/profile"
 	"backend/internal/recommendations"
 	"backend/internal/users"
+	"backend/internal/watched"
 )
 
 func main() {
@@ -68,6 +69,8 @@ func main() {
 	likeRepo := likes.NewRepository(pool)
 	likeService := likes.NewService(likeRepo)
 
+	watchedService := watched.NewService(watched.NewRepository(pool))
+
 	recommendationRepo := recommendations.NewRepository(pool)
 	recommendationQueue := recommendations.NewRedisQueue(rdb)
 	recommendationService := recommendations.NewService(
@@ -92,6 +95,12 @@ func main() {
 	mux.Handle("PUT /api/v1/likes/{tmdb_movie_id}", requireAuth(likes.LikeHandler(likeService)))
 	mux.Handle("DELETE /api/v1/likes/{tmdb_movie_id}", requireAuth(likes.UnlikeHandler(likeService)))
 	mux.Handle("GET /api/v1/likes", requireAuth(likes.ListLikesHandler(likeService)))
+	mux.Handle("GET /api/v1/watched", requireAuth(watched.ListHandler(watchedService)))
+	mux.Handle("PUT /api/v1/watched/{tmdb_movie_id}", requireAuth(watched.MarkWatchedHandler(watchedService)))
+	mux.Handle("DELETE /api/v1/watched/{tmdb_movie_id}", requireAuth(watched.UnwatchHandler(watchedService)))
+	mux.Handle("DELETE /api/v1/watched/{tmdb_movie_id}/rating", requireAuth(watched.ClearRatingHandler(watchedService)))
+	mux.Handle("PUT /api/v1/recommendations/{request_id}/feedback", requireAuth(recommendations.SetFeedbackHandler(recommendationService)))
+	mux.Handle("DELETE /api/v1/recommendations/{request_id}/feedback", requireAuth(recommendations.ClearFeedbackHandler(recommendationService)))
 	mux.Handle("POST /api/v1/recommendations", requireAuth(recommendations.CreateRequestHandler(recommendationService)))
 	mux.Handle("GET /api/v1/recommendations", requireAuth(recommendations.ListRequestsHandler(recommendationService)))
 	mux.Handle("GET /api/v1/recommendations/{request_id}", requireAuth(recommendations.GetRequestHandler(recommendationService)))

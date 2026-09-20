@@ -11,6 +11,7 @@ import (
 	"backend/internal/likes"
 	"backend/internal/movies"
 	"backend/internal/profile"
+	"backend/internal/watched"
 )
 
 // claimTimeout es cuánto bloquea cada ciclo esperando un trabajo antes de
@@ -63,6 +64,18 @@ type likesReader interface {
 	ListByUser(ctx context.Context, userID uuid.UUID) ([]likes.Like, error)
 }
 
+// watchedReader lee las vistas (con puntuación) del usuario; lo satisface
+// *watched.Repository.
+type watchedReader interface {
+	ListByUser(ctx context.Context, userID uuid.UUID) ([]watched.Watch, error)
+}
+
+// feedbackReader lee la opinión vigente del usuario por película; lo satisface
+// *Repository.
+type feedbackReader interface {
+	ListFeedbackByUser(ctx context.Context, userID uuid.UUID) ([]FeedbackEntry, error)
+}
+
 type suggester interface {
 	Suggest(ctx context.Context, input SuggestionInput) (Suggestion, error)
 }
@@ -84,7 +97,7 @@ type genreNamer interface {
 // comparten la misma entrada de la caché de géneros y no duplican la consulta.
 
 type suggestionResolver interface {
-	Resolve(ctx context.Context, suggestion Suggestion, liked []likes.Like, avoidedGenreIDs []int) (Recommendation, error)
+	Resolve(ctx context.Context, suggestion Suggestion, exclusions Exclusions, avoidedGenreIDs []int) (Recommendation, error)
 }
 
 // rateLimiter limita únicamente las llamadas a Groq (no las de TMDB).
@@ -97,6 +110,8 @@ type ProcessorDeps struct {
 	Repo        processorRepository
 	Queue       processorQueue
 	Likes       likesReader
+	Watched     watchedReader
+	Feedback    feedbackReader
 	Preferences preferencesReader
 	Genres      genreNamer
 	Suggester   suggester
@@ -117,6 +132,8 @@ type Processor struct {
 	repo        processorRepository
 	queue       processorQueue
 	likes       likesReader
+	watched     watchedReader
+	feedback    feedbackReader
 	preferences preferencesReader
 	genres      genreNamer
 	suggester   suggester
@@ -138,6 +155,8 @@ func NewProcessor(deps ProcessorDeps) *Processor {
 		repo:        deps.Repo,
 		queue:       deps.Queue,
 		likes:       deps.Likes,
+		watched:     deps.Watched,
+		feedback:    deps.Feedback,
 		preferences: deps.Preferences,
 		genres:      deps.Genres,
 		suggester:   deps.Suggester,
@@ -251,7 +270,20 @@ func (p *Processor) process(ctx context.Context, id uuid.UUID) (ack bool, err er
 			return p.infraFailure(ctx, id, err)
 		}
 
-		rec, failure := p.generate(ctx, req, liked, prefs, rejected)
+		// Vistas y feedback también se leen en cada intento: si el usuario los cambia
+		// mientras se reintenta, las exclusiones y señales del siguiente intento ya
+		// lo reflejan.
+		watchedMovies, err := p.watched.ListByUser(ctx, req.UserID)
+		if err != nil {
+			return p.infraFailure(ctx, id, err)
+		}
+		feedback, err := p.feedback.ListFeedbackByUser(ctx, req.UserID)
+		if err != nil {
+			return p.infraFailure(ctx, id, err)
+		}
+
+		taste := userTaste{Liked: liked, Watched: watchedMovies, Feedback: feedback, Prefs: prefs}
+		rec, failure := p.generate(ctx, req, taste, rejected)
 		if failure == nil {
 			return p.complete(ctx, req, rec)
 		}
@@ -305,11 +337,38 @@ func (p *Processor) process(ctx context.Context, id uuid.UUID) (ack bool, err er
 	}
 }
 
+// userTaste reúne todo lo que se sabe del usuario en un intento: lo que se le
+// cuenta a Groq (señales) y lo que el resolver excluye (por ID de TMDB).
+type userTaste struct {
+	Liked    []likes.Like
+	Watched  []watched.Watch
+	Feedback []FeedbackEntry
+	Prefs    profile.Preferences
+}
+
+// exclusions son las películas que no se pueden recomendar: favoritas, vistas y
+// las que el usuario marcó "no me interesa". "Me interesa" no excluye nada.
+func (t userTaste) exclusions() Exclusions {
+	var ex Exclusions
+	for _, l := range t.Liked {
+		ex.FavoriteIDs = append(ex.FavoriteIDs, l.TMDBMovieID)
+	}
+	for _, w := range t.Watched {
+		ex.WatchedIDs = append(ex.WatchedIDs, w.TMDBMovieID)
+	}
+	for _, f := range t.Feedback {
+		if !f.Interested {
+			ex.NotInterestedIDs = append(ex.NotInterestedIDs, f.TMDBMovieID)
+		}
+	}
+	return ex
+}
+
 // generate ejecuta los pasos externos de un intento: espera turno del rate
 // limiter, pide una Suggestion a Groq y la resuelve contra TMDB. El limiter
 // va ANTES de Groq y no se aplica a TMDB.
-func (p *Processor) generate(ctx context.Context, req Request, liked []likes.Like, prefs profile.Preferences, rejected []string) (Recommendation, *attemptFailure) {
-	input, err := p.suggestionInput(ctx, req, liked, prefs, rejected)
+func (p *Processor) generate(ctx context.Context, req Request, taste userTaste, rejected []string) (Recommendation, *attemptFailure) {
+	input, err := p.suggestionInput(ctx, req, taste, rejected)
 	if err != nil {
 		return Recommendation{}, classifyAttemptError(err)
 	}
@@ -320,7 +379,7 @@ func (p *Processor) generate(ctx context.Context, req Request, liked []likes.Lik
 	if err != nil {
 		return Recommendation{}, classifyAttemptError(err)
 	}
-	rec, err := p.resolver.Resolve(ctx, suggestion, liked, prefs.AvoidedGenreIDs)
+	rec, err := p.resolver.Resolve(ctx, suggestion, taste.exclusions(), taste.Prefs.AvoidedGenreIDs)
 	if err != nil {
 		failure := classifyAttemptError(err)
 		if failure.category == categoryUnusableSuggestion || failure.category == categoryAvoidedGenre {
@@ -335,8 +394,12 @@ func (p *Processor) generate(ctx context.Context, req Request, liked []likes.Lik
 // (con los géneros ya traducidos a nombres) y los parámetros de esta solicitud.
 // La lista de géneros sale de la caché en memoria; si TMDB falla al pedirla, el
 // error es temporal (movies.ErrUpstream) y el intento se reintenta.
-func (p *Processor) suggestionInput(ctx context.Context, req Request, liked []likes.Like, prefs profile.Preferences, rejected []string) (SuggestionInput, error) {
-	input := SuggestionInput{Liked: liked, TasteDescription: prefs.TasteDescription, Params: req.Params, Rejected: rejected}
+func (p *Processor) suggestionInput(ctx context.Context, req Request, taste userTaste, rejected []string) (SuggestionInput, error) {
+	prefs := taste.Prefs
+	input := SuggestionInput{
+		Liked: taste.Liked, Watched: taste.Watched, Feedback: taste.Feedback,
+		TasteDescription: prefs.TasteDescription, Params: req.Params, Rejected: rejected,
+	}
 	if len(prefs.FavoriteGenreIDs) == 0 && len(prefs.AvoidedGenreIDs) == 0 {
 		return input, nil
 	}
@@ -444,8 +507,8 @@ type attemptFailure struct {
 // classifyAttemptError traduce un error de Groq, del resolver o del limiter
 // a la reacción del Processor:
 //
-//	A) La Suggestion no sirve (salida inválida, no resuelta, ya likeada, de un
-//	   género a evitar):
+//	A) La Suggestion no sirve (salida inválida, no resuelta, ya favorita, vista o
+//	   marcada "no me interesa", de un género a evitar):
 //	   retryable, el próximo intento pide una NUEVA Suggestion.
 //	B) Fallo temporal externo (Groq 429/498/5xx/red, TMDB temporal): retryable.
 //	C) Fallo definitivo (Groq 4xx, TMDB permanente) o desconocido: FAILED.
@@ -465,7 +528,8 @@ func classifyAttemptError(err error) *attemptFailure {
 		return &attemptFailure{retryable: providerErr.Retryable, retryAfter: providerErr.RetryAfter, category: category, cause: err}
 	case errors.Is(err, ErrAvoidedGenre), errors.Is(err, ErrGenresUnverifiable):
 		return &attemptFailure{retryable: true, category: categoryAvoidedGenre, cause: err}
-	case errors.Is(err, ErrMovieNotResolved), errors.Is(err, ErrAlreadyLiked):
+	case errors.Is(err, ErrMovieNotResolved), errors.Is(err, ErrAlreadyLiked),
+		errors.Is(err, ErrAlreadyWatched), errors.Is(err, ErrNotInterested):
 		return &attemptFailure{retryable: true, category: categoryUnusableSuggestion, cause: err}
 	case errors.Is(err, movies.ErrUpstreamPermanent):
 		return &attemptFailure{category: "error definitivo de TMDB", cause: err}

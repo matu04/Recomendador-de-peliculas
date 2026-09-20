@@ -19,6 +19,8 @@ type recommendationsService interface {
 	CreateRequest(ctx context.Context, userID uuid.UUID, params RequestParams) (Request, error)
 	GetRequest(ctx context.Context, userID, requestID uuid.UUID) (RequestView, error)
 	ListRequests(ctx context.Context, userID uuid.UUID) ([]RequestView, error)
+	SetFeedback(ctx context.Context, userID, requestID uuid.UUID, interested bool) error
+	ClearFeedback(ctx context.Context, userID, requestID uuid.UUID) error
 }
 
 // maxCreateBodyBytes acota el body de POST /recommendations (la nota admite 300
@@ -49,6 +51,8 @@ type requestResponse struct {
 	CreatedAt      string                  `json:"created_at"`
 	UpdatedAt      string                  `json:"updated_at"`
 	Recommendation *recommendationResponse `json:"recommendation"`
+	// Feedback: true "me interesa", false "no me interesa", null sin opinión.
+	Feedback *bool `json:"feedback"`
 }
 
 // recommendationResponse es el snapshot mínimo de la película recomendada.
@@ -74,6 +78,7 @@ func toRequestResponse(view RequestView) requestResponse {
 		LastError: view.LastError,
 		CreatedAt: view.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt: view.UpdatedAt.UTC().Format(time.RFC3339),
+		Feedback:  view.Feedback,
 	}
 	if view.Recommendation != nil {
 		resp.Recommendation = &recommendationResponse{
@@ -237,4 +242,82 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(body)
+}
+
+// maxFeedbackBodyBytes acota el body de PUT .../feedback ({"interested": bool}).
+const maxFeedbackBodyBytes = 1 << 10
+
+// feedbackRequest usa puntero para distinguir "campo ausente" de false.
+type feedbackRequest struct {
+	Interested *bool `json:"interested"`
+}
+
+// SetFeedbackHandler atiende PUT /recommendations/{request_id}/feedback.
+func SetFeedbackHandler(svc recommendationsService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID, requestID, ok := feedbackTarget(w, r)
+		if !ok {
+			return
+		}
+
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxFeedbackBodyBytes))
+		decoder.DisallowUnknownFields()
+		var req feedbackRequest
+		if err := decoder.Decode(&req); err != nil || req.Interested == nil {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "se requiere interested (true o false)"})
+			return
+		}
+
+		if err := svc.SetFeedback(r.Context(), userID, requestID, *req.Interested); err != nil {
+			writeFeedbackError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, feedbackResponse{RequestID: requestID.String(), Feedback: req.Interested})
+	}
+}
+
+// ClearFeedbackHandler atiende DELETE /recommendations/{request_id}/feedback.
+func ClearFeedbackHandler(svc recommendationsService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID, requestID, ok := feedbackTarget(w, r)
+		if !ok {
+			return
+		}
+		if err := svc.ClearFeedback(r.Context(), userID, requestID); err != nil {
+			writeFeedbackError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+type feedbackResponse struct {
+	RequestID string `json:"request_id"`
+	Feedback  *bool  `json:"feedback"`
+}
+
+func feedbackTarget(w http.ResponseWriter, r *http.Request) (userID, requestID uuid.UUID, ok bool) {
+	userID, ok = auth.UserIDFromContext(r.Context())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "no autenticado"})
+		return uuid.Nil, uuid.Nil, false
+	}
+	requestID, err := uuid.Parse(r.PathValue("request_id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "request_id inválido"})
+		return uuid.Nil, uuid.Nil, false
+	}
+	return userID, requestID, true
+}
+
+func writeFeedbackError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: "solicitud no encontrada"})
+	case errors.Is(err, ErrNotCompleted):
+		writeJSON(w, http.StatusConflict, errorResponse{Error: err.Error()})
+	default:
+		log.Printf("error inesperado guardando feedback: %v", err)
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "error interno"})
+	}
 }

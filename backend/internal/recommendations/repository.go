@@ -189,8 +189,8 @@ func (r *Repository) Complete(ctx context.Context, id uuid.UUID, rec Recommendat
 	return true, nil
 }
 
-// Consulta de lectura de una solicitud con su recomendación. Es UNA sola
-// sentencia con LEFT JOIN (sin N+1) y por lo tanto un único snapshot: la
+// Consulta de lectura de una solicitud con su recomendación y su feedback. Es UNA
+// sola sentencia con LEFT JOIN (sin N+1) y por lo tanto un único snapshot: la
 // solicitud y su recomendación siempre son coherentes entre sí.
 //
 //   - recommendations.request_id es UNIQUE: el JOIN produce a lo sumo una fila
@@ -201,10 +201,11 @@ func (r *Repository) Complete(ctx context.Context, id uuid.UUID, rec Recommendat
 //   - El aislamiento por usuario (WHERE r.user_id) es parte de la propia
 //     sentencia: nunca se filtra después en Go.
 const requestViewSelect = `SELECT r.id, r.user_id, r.status, r.attempts, r.last_error, r.created_at, r.updated_at,
-		rec.tmdb_movie_id, rec.title, rec.poster_path, rec.reasoning
+		rec.tmdb_movie_id, rec.title, rec.poster_path, rec.reasoning, fb.is_positive
 	 FROM recommendation_requests r
 	 LEFT JOIN recommendations rec
-	        ON rec.request_id = r.id AND r.status = 'COMPLETED'::recommendation_status`
+	        ON rec.request_id = r.id AND r.status = 'COMPLETED'::recommendation_status
+	 LEFT JOIN recommendation_feedback fb ON fb.recommendation_id = rec.id`
 
 // GetByIDForUser devuelve ErrNotFound tanto si el id no existe como si
 // pertenece a otro usuario: el caller no debe poder distinguir ambos
@@ -285,7 +286,7 @@ func scanRequestView(row rowScanner) (RequestView, error) {
 
 	err := row.Scan(
 		&view.ID, &view.UserID, &status, &view.Attempts, &view.LastError, &view.CreatedAt, &view.UpdatedAt,
-		&movieID, &title, &posterPath, &reasoning,
+		&movieID, &title, &posterPath, &reasoning, &view.Feedback,
 	)
 	if err != nil {
 		return RequestView{}, err
@@ -303,4 +304,68 @@ func scanRequestView(row rowScanner) (RequestView, error) {
 		}
 	}
 	return view, nil
+}
+
+// SetFeedback guarda o cambia la opinión del usuario sobre la recomendación de
+// la solicitud. La propia sentencia exige que la solicitud sea del usuario y
+// esté COMPLETED: si no lo es no inserta nada y devuelve ok=false. No toca la
+// solicitud ni la recomendación, solo recommendation_feedback.
+func (r *Repository) SetFeedback(ctx context.Context, requestID, userID uuid.UUID, interested bool) (bool, error) {
+	tag, err := r.pool.Exec(ctx,
+		`INSERT INTO recommendation_feedback (recommendation_id, is_positive)
+		 SELECT rec.id, $3
+		 FROM recommendations rec
+		 JOIN recommendation_requests r ON r.id = rec.request_id
+		 WHERE r.id = $1 AND r.user_id = $2 AND r.status = 'COMPLETED'::recommendation_status
+		 ON CONFLICT (recommendation_id)
+		 DO UPDATE SET is_positive = EXCLUDED.is_positive, updated_at = now()`,
+		requestID, userID, interested,
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// ClearFeedback retira la opinión. Idempotente: sin feedback no hace nada. Solo
+// alcanza recomendaciones de solicitudes del usuario.
+func (r *Repository) ClearFeedback(ctx context.Context, requestID, userID uuid.UUID) error {
+	_, err := r.pool.Exec(ctx,
+		`DELETE FROM recommendation_feedback fb
+		 USING recommendations rec, recommendation_requests r
+		 WHERE fb.recommendation_id = rec.id AND rec.request_id = r.id
+		   AND r.id = $1 AND r.user_id = $2`,
+		requestID, userID,
+	)
+	return err
+}
+
+// ListFeedbackByUser devuelve la opinión vigente por película (por ID de TMDB).
+// Si la misma película tiene feedback en varias recomendaciones, prevalece la
+// última en cambiarse: así cambiar o retirar una opinión actualiza lo que se
+// excluye en el futuro.
+func (r *Repository) ListFeedbackByUser(ctx context.Context, userID uuid.UUID) ([]FeedbackEntry, error) {
+	rows, err := r.pool.Query(ctx,
+		`SELECT DISTINCT ON (rec.tmdb_movie_id) rec.tmdb_movie_id, rec.title, fb.is_positive
+		 FROM recommendation_feedback fb
+		 JOIN recommendations rec ON rec.id = fb.recommendation_id
+		 JOIN recommendation_requests r ON r.id = rec.request_id
+		 WHERE r.user_id = $1
+		 ORDER BY rec.tmdb_movie_id, fb.updated_at DESC, fb.id DESC`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	entries := make([]FeedbackEntry, 0)
+	for rows.Next() {
+		var e FeedbackEntry
+		if err := rows.Scan(&e.TMDBMovieID, &e.Title, &e.Interested); err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
 }

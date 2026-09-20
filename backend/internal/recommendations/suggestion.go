@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"backend/internal/likes"
+	"backend/internal/watched"
 )
 
 // Límites de validación de la salida del modelo. Aunque strict:true
@@ -36,7 +37,12 @@ var ErrInvalidSuggestion = errors.New("salida del modelo inválida")
 // textos del usuario (títulos de favoritas, descripción, nota) son datos NO
 // confiables: buildPrompt los sanitiza y los entrecomilla.
 type SuggestionInput struct {
-	Liked            []likes.Like
+	Liked []likes.Like
+	// Watched (con sus puntuaciones) y Feedback (opiniones sobre recomendaciones
+	// anteriores) son señales de gusto: buildPrompt las acota y las convierte en
+	// listas. Las exclusiones reales las aplica el resolver, no el prompt.
+	Watched          []watched.Watch
+	Feedback         []FeedbackEntry
 	FavoriteGenres   []string
 	AvoidedGenres    []string
 	TasteDescription string

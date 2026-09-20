@@ -47,4 +47,15 @@ type Recommendation struct {
 type RequestView struct {
 	Request
 	Recommendation *Recommendation
+	// Feedback es la opinión del usuario sobre la recomendación: true "me
+	// interesa", false "no me interesa", nil sin opinión (o sin recomendación).
+	Feedback *bool
+}
+
+// FeedbackEntry es la opinión vigente del usuario sobre una película que se le
+// recomendó, identificada por su ID de TMDB.
+type FeedbackEntry struct {
+	TMDBMovieID int
+	Title       string
+	Interested  bool
 }

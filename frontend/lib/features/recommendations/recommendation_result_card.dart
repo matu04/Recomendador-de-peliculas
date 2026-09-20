@@ -7,14 +7,22 @@ import '../../core/widgets/poster_image.dart';
 import '../../l10n/app_localizations.dart';
 import '../movies/movie_detail_dialog.dart';
 import 'recommendation.dart';
+import 'feedback_buttons.dart';
 import 'recommendation_controller.dart';
 import 'status_pill.dart';
 
 /// Recomendación completada: póster, título y la explicación personalizada.
 class RecommendationResultCard extends ConsumerWidget {
-  const RecommendationResultCard({super.key, required this.movie});
+  const RecommendationResultCard({
+    super.key,
+    required this.requestId,
+    required this.movie,
+    this.feedback,
+  });
 
+  final String requestId;
   final RecommendedMovie movie;
+  final bool? feedback;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -71,6 +79,8 @@ class RecommendationResultCard extends ConsumerWidget {
             ],
           ),
         ),
+        const SizedBox(height: AppSpacing.lg),
+        FeedbackButtons(requestId: requestId, feedback: feedback),
         const SizedBox(height: AppSpacing.xl),
         Wrap(
           spacing: AppSpacing.md,

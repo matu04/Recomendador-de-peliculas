@@ -230,6 +230,9 @@ type chatRequest struct {
 //	#invalid  -> clave inválida: 401 siempre (error definitivo, termina FAILED).
 //	#unknown  -> sugiere una película que TMDB no conoce (no se puede resolver).
 //	#twins    -> sugiere "Gemelas" (2015), que TMDB tiene dos veces (indistinguibles).
+//	#stubborn -> sugiere SIEMPRE "Blade Runner 2049" (2017), aunque figure como vista,
+//	             favorita o "no me interesa" en el prompt: comprueba que el backend
+//	             excluye por su cuenta, sin depender de que el modelo obedezca.
 //	#nogenre  -> sugiere "Sin Género" (2018), que TMDB informa sin géneros; si ya se
 //	             descartó (figura entre comillas en el prompt) sugiere una normal.
 func (s *server) chat(w http.ResponseWriter, r *http.Request) {
@@ -276,6 +279,8 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(user, "#unknown"):
 	case strings.Contains(user, "#twins"):
 		title, year = "Gemelas", 2015
+	case strings.Contains(user, "#stubborn"):
+		title, year = "Blade Runner 2049", 2017
 	case strings.Contains(user, "#nogenre") && !strings.Contains(user, `"Sin Género"`):
 		title, year = "Sin Género", 2018
 	default:

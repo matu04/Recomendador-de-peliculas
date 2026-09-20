@@ -201,7 +201,6 @@
   "profileFavoritesTitle": "Películas favoritas",
   "profileNoFavorites": "Todavía no tienes favoritas.",
   "profileWatchedTitle": "Películas vistas y puntuaciones",
-  "profileWatchedSoon": "Próximamente: marca las películas que ya viste y puntúalas de 1 a 5 estrellas.",
   "profileHistoryTitle": "Historial de recomendaciones",
   "profileHistoryEmpty": "Todavía no pediste recomendaciones.",
   "profileHistoryError": "No se pudo cargar el historial.",
@@ -215,5 +214,24 @@
     }
   },
   "editPreferencesTitle": "Editar preferencias",
-  "recoProgressTitle": "Preparando tu recomendación"
+  "recoProgressTitle": "Preparando tu recomendación",
+  "cancelButton": "Cancelar",
+  "detailMarkWatched": "Marcar como vista",
+  "detailRemoveWatched": "Quitar de vistas",
+  "detailYourRating": "Tu puntuación",
+  "detailClearRating": "Quitar puntuación",
+  "ratingStarTooltip": "Puntuar con {stars} de 5",
+  "@ratingStarTooltip": {
+    "placeholders": {
+      "stars": {
+        "type": "int"
+      }
+    }
+  },
+  "unwatchConfirmTitle": "¿Quitar de vistas?",
+  "unwatchConfirmBody": "Quitar de vistas también eliminará tu puntuación.",
+  "unwatchConfirmAction": "Quitar de vistas",
+  "profileWatchedEmpty": "Todavía no marcaste películas como vistas.",
+  "feedbackInterested": "Me interesa",
+  "feedbackNotInterested": "No me interesa"
 }
