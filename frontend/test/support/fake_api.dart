@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:movie_recommender/app.dart';
 import 'package:movie_recommender/core/providers.dart';
+import 'package:movie_recommender/features/profile/avatar_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const validToken = 'jwt-valido';
@@ -84,6 +86,17 @@ class FakeApi {
   bool failLikes;
   bool failWatched;
   bool failFeedback;
+
+  // ---- identidad (nombre visible y foto) ----
+  /// Nombre visible del servidor; null = se usa el username.
+  String? displayName;
+  Uint8List? avatar;
+  String? avatarContentType;
+  bool failProfile = false;
+
+  /// Si no es null, PUT /me/avatar responde este status (por ejemplo 413 o 415).
+  int? avatarRejectStatus;
+  final avatarUploads = <String>[];
   final likes = <Map<String, dynamic>>[];
 
   /// Vistas del servidor (la más reciente primero), con su puntuación o null.
@@ -125,7 +138,10 @@ class FakeApi {
   Future<http.Response> handle(http.Request request) async {
     final key = '${request.method} ${request.url.path}';
     calls.add(key);
-    if (request.body.isNotEmpty) bodies[key] = jsonDecode(request.body);
+    if (request.bodyBytes.isNotEmpty) {
+      final isJson = request.headers['Content-Type']?.contains('json') ?? false;
+      bodies[key] = isJson ? jsonDecode(request.body) : request.bodyBytes;
+    }
 
     final isAuthEndpoint = request.url.path.startsWith('/api/v1/auth/');
     if (!isAuthEndpoint &&
@@ -156,12 +172,30 @@ class FakeApi {
         return _json(200, {
           'id': 'u1',
           'username': 'mateo',
+          'display_name': displayName ?? 'mateo',
+          'has_avatar': avatar != null,
           'favorites_count': likes.length,
           'min_favorites': minFavorites,
           'has_preferences': hasPreferences,
           'can_request_recommendation': likes.length >= minFavorites,
           'onboarding_completed': completed,
         });
+      case 'PUT /api/v1/me/profile':
+        return _updateProfile(request);
+      case 'GET /api/v1/me/avatar':
+        return avatar == null
+            ? _json(404, {'error': 'sin foto de perfil'})
+            : http.Response.bytes(
+                avatar!,
+                200,
+                headers: {'content-type': avatarContentType!},
+              );
+      case 'PUT /api/v1/me/avatar':
+        return _putAvatar(request);
+      case 'DELETE /api/v1/me/avatar':
+        avatar = null;
+        avatarContentType = null;
+        return http.Response('', 204);
       case 'GET /api/v1/me/preferences':
         return _json(200, {
           'favorite_genre_ids': preferences?['favorite_genre_ids'] ?? [],
@@ -324,6 +358,50 @@ class FakeApi {
     return _json(404, {'error': 'no encontrado'});
   }
 
+  http.Response _updateProfile(http.Request request) {
+    if (failProfile) return _json(500, {'error': 'error interno'});
+    final name =
+        (jsonDecode(request.body) as Map<String, dynamic>)['display_name'];
+    if (name is String && name.runes.length > 40) {
+      return _json(400, {'error': 'nombre visible inválido'});
+    }
+    displayName = (name is String && name.trim().isNotEmpty) ? name : null;
+    return _json(200, {
+      'username': 'mateo',
+      'display_name': displayName ?? 'mateo',
+      'has_avatar': avatar != null,
+    });
+  }
+
+  /// Reglas del backend real: tipo por el contenido y hasta 2 MiB.
+  http.Response _putAvatar(http.Request request) {
+    final rejected = avatarRejectStatus;
+    if (rejected != null) return _json(rejected, {'error': 'rechazada'});
+    final bytes = request.bodyBytes;
+    if (bytes.length > 2 * 1024 * 1024) {
+      return _json(413, {'error': 'la foto supera el tamaño máximo'});
+    }
+    final type = _sniff(bytes);
+    if (type == null) return _json(415, {'error': 'imagen inválida'});
+    avatarUploads.add(type);
+    avatar = bytes;
+    avatarContentType = type;
+    return _json(200, {
+      'username': 'mateo',
+      'display_name': displayName ?? 'mateo',
+      'has_avatar': true,
+    });
+  }
+
+  static String? _sniff(Uint8List b) {
+    bool starts(List<int> sig) =>
+        b.length >= sig.length &&
+        [for (var i = 0; i < sig.length; i++) b[i] == sig[i]].every((x) => x);
+    if (starts(const [0xFF, 0xD8, 0xFF])) return 'image/jpeg';
+    if (starts(const [0x89, 0x50, 0x4E, 0x47])) return 'image/png';
+    return null;
+  }
+
   http.Response _createRecommendation() {
     if (createNetworkFailure) {
       throw http.ClientException('sin red');
@@ -467,6 +545,9 @@ Future<void> pumpApp(
   /// false: no espera a que termine todo (con una barra de progreso animada
   /// `pumpAndSettle` avanzaría el reloj hasta agotar el polling).
   bool settle = true,
+
+  /// Selector de fotos falso (por defecto no se abre ningún selector real).
+  AvatarPicker? avatarPicker,
 }) async {
   // Ventana alta: las listas construyen sus filas de forma perezosa y así todas
   // quedan disponibles para los tests. Los tests de diseño pasan su propio tamaño.
@@ -491,6 +572,9 @@ Future<void> pumpApp(
       retry: (retryCount, error) => null,
       overrides: [
         sharedPreferencesProvider.overrideWithValue(sharedPreferences),
+        avatarPickerProvider.overrideWithValue(
+          avatarPicker ?? FakeAvatarPicker(),
+        ),
         httpClientProvider.overrideWithValue(
           MockClient((request) => api.handle(request)),
         ),
@@ -517,3 +601,36 @@ Future<void> login(
   await tester.tap(find.byKey(const Key('submit_button')));
   await tester.pumpAndSettle();
 }
+
+/// Selector de fotos de prueba: entrega lo configurado en [result] (null = el
+/// usuario cancela) o lanza [error].
+class FakeAvatarPicker implements AvatarPicker {
+  FakeAvatarPicker({this.result, this.error});
+
+  PickedImage? result;
+  Object? error;
+  int opened = 0;
+
+  @override
+  Future<PickedImage?> pick() async {
+    opened++;
+    if (error != null) throw error!;
+    return result;
+  }
+}
+
+/// Imágenes REALES de 1×1 píxel (el widget de la foto las decodifica). [extra] agrega
+/// bytes al final para simular archivos más grandes.
+Uint8List fakePng([int extra = 0]) => Uint8List.fromList([
+  ...base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  ),
+  ...List.filled(extra, 0),
+]);
+
+Uint8List fakeJpeg([int extra = 0]) => Uint8List.fromList([
+  ...base64Decode(
+    '/9j/2wCEAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk8BDg4OExETJhUVJk81LTVPT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT//AABEIAAgACAMBIgACEQEDEQH/xAGiAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgsQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+gEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoLEQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVictEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2dri4+Tl5ufo6ery8/T19vf4+fr/2gAMAwEAAhEDEQA/AMWiiivpTyT/2Q==',
+  ),
+  ...List.filled(extra, 0),
+]);

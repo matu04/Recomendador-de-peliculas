@@ -16,6 +16,13 @@ class MeRepository {
       throw const ApiException.invalidResponse();
     }
   }
+
+  /// Guarda el nombre visible; un texto vacío lo quita (se vuelve a mostrar el
+  /// usuario).
+  Future<void> updateDisplayName(String displayName) => _api.put(
+    '/me/profile',
+    body: {'display_name': displayName.trim().isEmpty ? null : displayName},
+  );
 }
 
 final meRepositoryProvider = Provider<MeRepository>(

@@ -25,6 +25,35 @@ type fakeService struct {
 	saveErr  error
 	savedIn  Preferences
 	calledBy uuid.UUID
+
+	identity    Identity
+	identityErr error
+	avatar      Avatar
+	avatarErr   error
+	gotName     *string
+	gotBytes    []byte
+	removed     int
+}
+
+func (f *fakeService) UpdateDisplayName(ctx context.Context, userID uuid.UUID, raw *string) (Identity, error) {
+	f.calledBy, f.gotName = userID, raw
+	return f.identity, f.identityErr
+}
+
+func (f *fakeService) SetAvatar(ctx context.Context, userID uuid.UUID, data []byte) (Identity, error) {
+	f.calledBy, f.gotBytes = userID, data
+	return f.identity, f.identityErr
+}
+
+func (f *fakeService) RemoveAvatar(ctx context.Context, userID uuid.UUID) (Identity, error) {
+	f.calledBy = userID
+	f.removed++
+	return f.identity, f.identityErr
+}
+
+func (f *fakeService) GetAvatar(ctx context.Context, userID uuid.UUID) (Avatar, error) {
+	f.calledBy = userID
+	return f.avatar, f.avatarErr
 }
 
 func (f *fakeService) Me(ctx context.Context, userID uuid.UUID) (Me, error) {

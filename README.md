@@ -15,7 +15,7 @@ Implementado y verificado hasta el momento:
 - API Go mínima (`net/http`) con el endpoint `GET /health`, conectada
   realmente a PostgreSQL (pgx/v5) y Redis (go-redis/v9).
 - Infraestructura local con Docker Compose: PostgreSQL, Redis y la API,
-  con healthchecks y volumen persistente para PostgreSQL.
+  con healthchecks y volúmenes persistentes para PostgreSQL y las fotos de perfil.
 - Esquema inicial de PostgreSQL (`users`, `movie_likes`,
   `recommendation_requests`, `recommendations`, `recommendation_feedback` y
   `movie_watches`)
@@ -66,8 +66,12 @@ Implementado y verificado hasta el momento:
   recomendaciones y alimentan el prompt. Ver **Películas vistas y
   puntuaciones** y **Feedback sobre una recomendación** más abajo.
 
-Todavía no está la foto de perfil (Mi perfil conserva su espacio). El menú de
-ajustes muestra "cambiar contraseña" como próximamente.
+- Identidad visible: nombre visible editable (independiente del username de
+  login) y foto de perfil opcional, guardada en un volumen local. Ver **Nombre
+  visible y foto de perfil** más abajo.
+
+Por ahora no se puede cambiar la contraseña ni hay perfiles públicos ni
+funciones sociales.
 
 ## Requisitos
 
@@ -315,8 +319,11 @@ curl -X PUT http://localhost:8080/api/v1/me/preferences \
   -d '{"favorite_genre_ids":[878,28],"avoided_genre_ids":[27],"taste_description":"Ciencia ficción con giros"}'
 ```
 
-- `GET /me` devuelve `{"id","username","favorites_count","min_favorites",
-  "has_preferences","can_request_recommendation","onboarding_completed"}`.
+- `GET /me` devuelve `{"id","username","display_name","has_avatar",
+  "favorites_count","min_favorites","has_preferences",
+  "can_request_recommendation","onboarding_completed"}`. `display_name` es el
+  nombre que se muestra (nunca vacío: el nombre visible o, si no hay, el
+  username) y `has_avatar` indica si hay foto.
   Lo calcula el servidor: `can_request_recommendation` es verdadero con al
   menos `min_favorites` (5) películas favoritas, y `onboarding_completed`
   exige además preferencias guardadas.
@@ -331,6 +338,70 @@ curl -X PUT http://localhost:8080/api/v1/me/preferences \
   `400 Bad Request`. La base repite las restricciones como `CHECK`.
   Los IDs no se validan contra la lista de TMDB.
 - `401 Unauthorized` sin JWT válido, o si el usuario del token ya no existe.
+
+## Nombre visible y foto de perfil
+
+Igual que el resto de `/me`, operan siempre sobre el usuario del token: no existe
+ninguna ruta con el id de otro usuario, así que nadie puede ver, cambiar ni
+eliminar el nombre o la foto de otro. Son privados: no hay perfiles públicos.
+
+```bash
+# Nombre visible (null o "" lo quita y se vuelve a mostrar el username)
+curl -X PUT http://localhost:8080/api/v1/me/profile \
+  -H "Authorization: Bearer <jwt>" -H "Content-Type: application/json" \
+  -d '{"display_name":"Mateo Sepich"}'
+
+# Foto: el cuerpo son los bytes de la imagen (no multipart)
+curl -X PUT http://localhost:8080/api/v1/me/avatar \
+  -H "Authorization: Bearer <jwt>" --data-binary @foto.png
+curl http://localhost:8080/api/v1/me/avatar -H "Authorization: Bearer <jwt>" -o foto.png
+curl -X DELETE http://localhost:8080/api/v1/me/avatar -H "Authorization: Bearer <jwt>"
+```
+
+- **Nombre visible:** `PUT /me/profile` exige el campo `display_name` (texto o
+  `null`; sin campos desconocidos). Se recortan y colapsan los espacios; hasta 40
+  caracteres; no admite saltos de línea, tabulaciones ni caracteres de control o
+  invisibles. Un rechazo es `400`. Es independiente del username: este no cambia
+  y es el único que sirve para iniciar sesión. La base repite el límite como
+  `CHECK`. El nombre visible nunca se envía a Groq.
+- **Foto (`PUT /me/avatar`):** solo **JPEG o PNG**, de hasta **2 MiB**. El tipo se
+  determina por el **contenido** del archivo (firma), no por el `Content-Type` ni
+  por ningún nombre de archivo, que se ignoran. Además se leen con el decodificador
+  estándar (cabecera y dimensiones) y se rechazan las imágenes de más de 16
+  millones de píxeles. Cualquier otro formato (WebP, GIF, SVG...) es `415`; un
+  archivo grande, `413`; un cuerpo ilegible, `400`. La restricción se aplica en el
+  backend (validación y `CHECK` de PostgreSQL) y en el frontend (selector y
+  validación previa), no solo en el selector de archivos.
+- **⚠ Metadatos de las imágenes (pendiente antes del acceso remoto):** la foto se
+  guarda **tal cual, sin reprocesarla**, así que puede conservar metadatos EXIF
+  (por ejemplo la ubicación GPS, el dispositivo o la fecha de la foto). Hoy solo la
+  ve su dueño, pero **este punto debe revisarse antes de exponer la aplicación a
+  acceso remoto** (por ejemplo, quitar los metadatos al subirla). No se agregó una
+  dependencia para eliminarlos.
+- `GET /me/avatar` devuelve la foto (`404` si no hay) con el `Content-Type` real,
+  `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-cache` y `ETag`
+  (se revalida con `If-None-Match` → `304`). `DELETE /me/avatar` es idempotente
+  (`204`) y vuelve al avatar predeterminado.
+
+**Cómo se almacena:** los bytes **no** van a PostgreSQL. Viven en un volumen de
+Docker (`avatars_data`, montado en `/data/avatars` solo en la API; se puede
+cambiar con `AVATAR_DIR`). PostgreSQL guarda únicamente los metadatos en
+`users` (`display_name`, `avatar_content_type`, `avatar_updated_at`).
+
+- El archivo se llama `<uuid del usuario>.<jpg|png>`: el UUID sale del token y
+  la extensión de una tabla cerrada. Nada que escriba el usuario llega a la ruta.
+- Cada usuario tiene como máximo un archivo. Se escribe de forma atómica
+  (temporal + `rename`), la base se actualiza después y solo entonces se borran los
+  archivos viejos; si la base falla se deshace lo escrito. Así, reemplazar o
+  eliminar no deja copias antiguas.
+- Permisos `0700` en el directorio y `0600` en los archivos. La API los sirve
+  siempre a través de la ruta autenticada: el directorio no se expone por HTTP ni
+  se monta en nginx.
+- Sobrevive a `docker compose restart`, `down` y `up --build`. **⚠ `docker compose
+  down -v` elimina también el volumen de fotos** (`avatars_data`), además de los
+  datos de PostgreSQL.
+- nginx permite cuerpos de hasta 2 MB en `/api/` (`client_max_body_size 2m`, el
+  mismo límite que valida la API).
 
 ## Recomendaciones
 
@@ -745,10 +816,15 @@ con TMDB ni con Groq, y no contiene claves.
   agregan campos de usuario a `GET /movies/{id}`). El resultado de una
   recomendación ofrece "Me interesa" / "No me interesa"; tocar la opción elegida
   la retira y tocar la otra la cambia.
-- **Mi perfil:** usuario, preferencias (con edición), favoritas (con quitar),
-  películas vistas con su puntuación editable, e historial de recomendaciones
-  con su feedback (editable o retirable desde cada fila). Los ajustes (cuenta, idioma y cierre de sesión) están en el
-  menú de la cabecera del perfil.
+- **Mi perfil:** foto y nombre visible (editables desde el lápiz de la cabecera o
+  tocando la foto: subir, cambiar o quitar la foto, y cambiar el nombre; si se
+  deja vacío se usa el usuario), preferencias (con edición), favoritas (con
+  quitar), películas vistas con su puntuación editable, e historial de
+  recomendaciones con su feedback (editable o retirable desde cada fila). Inicio
+  saluda con el nombre visible y muestra la foto. Los ajustes (cuenta, idioma y
+  cierre de sesión) están en el menú de la cabecera del perfil. La foto se elige con
+  `file_selector`, se valida en el cliente (tipo real y 2 MB) y el backend repite
+  la validación. La contraseña no se puede cambiar en esta versión.
 - **Idiomas:** español (por defecto) e inglés, con cadenas en
   `frontend/lib/l10n/*.arb`. Las clases de localización se generan solas
   con `flutter pub get` y no se versionan.
@@ -851,7 +927,12 @@ go test -tags integration -v -count=1 ./...
 docker compose down
 ```
 
-Esto detiene y elimina los contenedores conservando el volumen de datos de
-PostgreSQL. Para borrar también los datos persistidos: `docker compose down -v`.
+Esto detiene y elimina los contenedores conservando los volúmenes: los datos de
+PostgreSQL (`postgres_data`) y las fotos de perfil (`avatars_data`).
+
+> **⚠ Advertencia:** `docker compose down -v` elimina también los volúmenes, es
+> decir, **borra de forma irreversible todos los datos de PostgreSQL y todas las
+> fotos de perfil** (`avatars_data`). Úsalo solo para reiniciar el entorno desde
+> cero.
 
 Las decisiones de arquitectura y las reglas de trabajo están en [CLAUDE.md](CLAUDE.md).

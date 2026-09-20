@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -60,20 +61,59 @@ class ApiClient {
 
   Future<void> delete(String path) => _send('DELETE', path);
 
+  /// Descarga un recurso binario autenticado (por ejemplo la foto de perfil).
+  Future<Uint8List> getBytes(String path) async =>
+      (await _execute('GET', path, accept: '*/*')).bodyBytes;
+
+  /// Envía [bytes] como cuerpo crudo con el [contentType] indicado.
+  Future<Map<String, dynamic>> putBytes(
+    String path,
+    Uint8List bytes, {
+    required String contentType,
+  }) async {
+    final response = await _execute(
+      'PUT',
+      path,
+      bytes: bytes,
+      contentType: contentType,
+    );
+    return _decodeObject(response) ?? const {};
+  }
+
   Future<Map<String, dynamic>> _send(
     String method,
     String path, {
     Map<String, dynamic>? body,
   }) async {
+    final response = await _execute(
+      method,
+      path,
+      bytes: body == null
+          ? null
+          : Uint8List.fromList(utf8.encode(jsonEncode(body))),
+      contentType: body == null ? null : 'application/json',
+    );
+    return _decodeObject(response) ?? const {};
+  }
+
+  /// Ejecuta la petición y devuelve la respuesta si fue 2xx; en otro caso lanza
+  /// [ApiException] (con status null si no hubo respuesta).
+  Future<http.Response> _execute(
+    String method,
+    String path, {
+    Uint8List? bytes,
+    String? contentType,
+    String accept = 'application/json',
+  }) async {
     final request = http.Request(method, Uri.parse('$baseUrl$path'))
-      ..headers['Accept'] = 'application/json';
+      ..headers['Accept'] = accept;
     final token = tokenProvider?.call();
     if (token != null) {
       request.headers['Authorization'] = 'Bearer $token';
     }
-    if (body != null) {
-      request.headers['Content-Type'] = 'application/json';
-      request.body = jsonEncode(body);
+    if (bytes != null) {
+      request.headers['Content-Type'] = contentType!;
+      request.bodyBytes = bytes;
     }
 
     final http.Response response;
@@ -86,10 +126,10 @@ class ApiClient {
       throw const ApiException();
     }
 
-    final decoded = _decodeObject(response);
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      return decoded ?? const {};
+      return response;
     }
+    final decoded = _decodeObject(response);
     if (response.statusCode == 401 && token != null) {
       onUnauthorized?.call();
     }

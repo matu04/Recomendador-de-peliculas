@@ -117,9 +117,6 @@
   "settingsTitle": "Settings",
   "settingsAccount": "Account",
   "settingsUser": "User",
-  "settingsChangePassword": "Change password",
-  "settingsComingSoon": "Coming soon",
-  "profilePhotoSoon": "Profile picture (coming soon)",
   "profilePreferencesTitle": "Movie preferences",
   "profileEdit": "Edit",
   "profileNoPreferences": "You have not set your taste yet.",
@@ -154,5 +151,27 @@
   "unwatchConfirmAction": "Remove from watched",
   "profileWatchedEmpty": "You haven't marked any movies as watched yet.",
   "feedbackInterested": "I'm interested",
-  "feedbackNotInterested": "Not interested"
+  "feedbackNotInterested": "Not interested",
+  "saveButton": "Save",
+  "profileEditTitle": "Edit profile",
+  "profileEditTooltip": "Edit profile",
+  "displayNameLabel": "Display name",
+  "displayNameHelp": "If left empty, your username is shown.",
+  "displayNameTooLong": "At most {max} characters.",
+  "@displayNameTooLong": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "displayNameInvalid": "It can't include line breaks or control characters.",
+  "avatarUpload": "Upload photo",
+  "avatarChange": "Change photo",
+  "avatarRemove": "Remove photo",
+  "avatarHelp": "JPEG or PNG up to 2 MB.",
+  "avatarTooLarge": "The photo is larger than 2 MB.",
+  "avatarUnsupported": "Choose a valid JPEG or PNG image.",
+  "avatarSaveError": "The photo couldn't be saved. Please try again.",
+  "profileSaveError": "Your profile couldn't be saved. Please try again."
 }

@@ -14,6 +14,12 @@ class MeController extends AsyncNotifier<Me?> {
     return ref.read(meRepositoryProvider).fetch();
   }
 
+  /// Guarda el nombre visible y refleja el resultado en toda la app.
+  Future<void> updateDisplayName(String displayName) async {
+    await ref.read(meRepositoryProvider).updateDisplayName(displayName);
+    await refresh();
+  }
+
   Future<void> refresh() async {
     final me = await ref.read(meRepositoryProvider).fetch();
     state = AsyncData(me);

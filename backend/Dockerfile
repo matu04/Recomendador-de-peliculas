@@ -13,9 +13,13 @@ RUN go build -o /out/fakeproviders ./cmd/fakeproviders
 
 FROM alpine:3.20 AS api
 
-RUN apk add --no-cache wget
+RUN apk add --no-cache wget \
+    && mkdir -p /data/avatars
 
 COPY --from=builder /out/api /api
+
+# Fotos de perfil: se montan como volumen para que sobrevivan a los contenedores.
+VOLUME /data/avatars
 
 EXPOSE 8080
 

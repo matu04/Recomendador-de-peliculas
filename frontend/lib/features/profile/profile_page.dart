@@ -7,7 +7,9 @@ import '../../core/widgets/page_scroll.dart';
 import '../../l10n/app_localizations.dart';
 import '../auth/auth_controller.dart';
 import '../me/me_controller.dart';
+import 'edit_profile_dialog.dart';
 import 'profile_sections.dart';
+import 'user_avatar.dart';
 import 'settings_sheet.dart';
 
 class ProfilePage extends ConsumerWidget {
@@ -15,16 +17,15 @@ class ProfilePage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final username = ref.watch(authControllerProvider)?.username ?? '';
+    final sessionName = ref.watch(authControllerProvider)?.username ?? '';
     final me = ref.watch(meControllerProvider).value;
+    // Mientras /me carga se muestra el usuario de la sesión.
+    final name = me?.displayName ?? sessionName;
 
     return SafeArea(
       child: PageScroll(
         children: [
-          _ProfileHeader(
-            username: username,
-            favoritesCount: me?.favoritesCount,
-          ),
+          _ProfileHeader(name: name, favoritesCount: me?.favoritesCount),
           const SizedBox(height: AppSpacing.xl),
           LayoutBuilder(
             builder: (context, constraints) {
@@ -64,18 +65,15 @@ class ProfilePage extends ConsumerWidget {
 }
 
 class _ProfileHeader extends StatelessWidget {
-  const _ProfileHeader({required this.username, required this.favoritesCount});
+  const _ProfileHeader({required this.name, required this.favoritesCount});
 
-  final String username;
+  final String name;
   final int? favoritesCount;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final text = Theme.of(context).textTheme;
-    final initial = username.isEmpty
-        ? '?'
-        : username.characters.first.toUpperCase();
 
     return AppCard(
       key: const Key('profile_header'),
@@ -83,11 +81,12 @@ class _ProfileHeader extends StatelessWidget {
       child: Row(
         children: [
           Tooltip(
-            message: l10n.profilePhotoSoon,
-            child: CircleAvatar(
-              radius: 34,
-              backgroundColor: AppColors.primaryStrong.withValues(alpha: 0.35),
-              child: Text(initial, style: text.headlineSmall),
+            message: l10n.profileEditTooltip,
+            child: InkWell(
+              key: const Key('profile_avatar'),
+              customBorder: const CircleBorder(),
+              onTap: () => showEditProfileDialog(context),
+              child: UserAvatar(name: name, radius: 34),
             ),
           ),
           const SizedBox(width: AppSpacing.lg),
@@ -96,7 +95,7 @@ class _ProfileHeader extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  username,
+                  name,
                   key: const Key('profile_username'),
                   style: text.headlineSmall,
                   overflow: TextOverflow.ellipsis,
@@ -110,6 +109,12 @@ class _ProfileHeader extends StatelessWidget {
                   ),
               ],
             ),
+          ),
+          IconButton(
+            key: const Key('profile_edit_button'),
+            tooltip: l10n.profileEditTooltip,
+            icon: const Icon(Icons.edit_outlined),
+            onPressed: () => showEditProfileDialog(context),
           ),
           IconButton(
             key: const Key('profile_settings_button'),

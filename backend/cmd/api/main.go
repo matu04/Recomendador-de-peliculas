@@ -76,8 +76,14 @@ func main() {
 	recommendationService := recommendations.NewService(
 		recommendationRepo, recommendationQueue, likeService, likes.MinFavoritesForRecommendation)
 
+	// Las fotos de perfil viven en un volumen local (nunca en PostgreSQL).
+	avatarStore, err := profile.NewAvatarStore(avatarDir())
+	if err != nil {
+		log.Fatalf("no se pudo preparar el almacenamiento de fotos de perfil: %v", err)
+	}
 	profileService := profile.NewService(
-		userRepo, profile.NewRepository(pool), likeService, likes.MinFavoritesForRecommendation)
+		userRepo, profile.NewRepository(pool), likeService, likes.MinFavoritesForRecommendation).
+		WithAvatars(avatarStore)
 
 	requireAuth := auth.RequireAuth([]byte(secret))
 
@@ -91,6 +97,10 @@ func main() {
 	mux.Handle("GET /api/v1/movies/{id}", requireAuth(movies.DetailHandler(moviesService)))
 	mux.Handle("GET /api/v1/me", requireAuth(profile.MeHandler(profileService)))
 	mux.Handle("GET /api/v1/me/preferences", requireAuth(profile.GetPreferencesHandler(profileService)))
+	mux.Handle("PUT /api/v1/me/profile", requireAuth(profile.PutProfileHandler(profileService)))
+	mux.Handle("GET /api/v1/me/avatar", requireAuth(profile.GetAvatarHandler(profileService)))
+	mux.Handle("PUT /api/v1/me/avatar", requireAuth(profile.PutAvatarHandler(profileService)))
+	mux.Handle("DELETE /api/v1/me/avatar", requireAuth(profile.DeleteAvatarHandler(profileService)))
 	mux.Handle("PUT /api/v1/me/preferences", requireAuth(profile.PutPreferencesHandler(profileService)))
 	mux.Handle("PUT /api/v1/likes/{tmdb_movie_id}", requireAuth(likes.LikeHandler(likeService)))
 	mux.Handle("DELETE /api/v1/likes/{tmdb_movie_id}", requireAuth(likes.UnlikeHandler(likeService)))

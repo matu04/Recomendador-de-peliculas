@@ -12,8 +12,9 @@ import (
 )
 
 type fakeUsers struct {
-	user users.User
-	err  error
+	user         users.User
+	err          error
+	setAvatarErr error
 }
 
 func (f *fakeUsers) FindByID(ctx context.Context, id uuid.UUID) (users.User, error) {
@@ -23,6 +24,31 @@ func (f *fakeUsers) FindByID(ctx context.Context, id uuid.UUID) (users.User, err
 	u := f.user
 	u.ID = id
 	return u, nil
+}
+
+func (f *fakeUsers) UpdateDisplayName(ctx context.Context, id uuid.UUID, name *string) (users.User, error) {
+	if f.err != nil {
+		return users.User{}, f.err
+	}
+	f.user.DisplayName = name
+	return f.FindByID(ctx, id)
+}
+
+func (f *fakeUsers) SetAvatar(ctx context.Context, id uuid.UUID, contentType string) (users.User, error) {
+	if f.err != nil || f.setAvatarErr != nil {
+		return users.User{}, errors.Join(f.err, f.setAvatarErr)
+	}
+	now := time.Now()
+	f.user.AvatarContentType, f.user.AvatarUpdatedAt = &contentType, &now
+	return f.FindByID(ctx, id)
+}
+
+func (f *fakeUsers) ClearAvatar(ctx context.Context, id uuid.UUID) (users.User, error) {
+	if f.err != nil {
+		return users.User{}, f.err
+	}
+	f.user.AvatarContentType, f.user.AvatarUpdatedAt = nil, nil
+	return f.FindByID(ctx, id)
 }
 
 type fakeStore struct {

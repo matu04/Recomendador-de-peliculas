@@ -48,13 +48,6 @@ class _SettingsSheet extends ConsumerWidget {
               title: Text(l10n.settingsUser),
               subtitle: Text(username, key: const Key('settings_username')),
             ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              enabled: false,
-              leading: const Icon(Icons.lock_outline),
-              title: Text(l10n.settingsChangePassword),
-              subtitle: Text(l10n.settingsComingSoon),
-            ),
             const Divider(),
             const SizedBox(height: AppSpacing.md),
             Text(l10n.profileLanguage, style: text.titleSmall),

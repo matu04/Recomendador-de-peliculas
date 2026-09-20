@@ -17,6 +17,16 @@ var (
 
 const uniqueViolationCode = "23505"
 
+// userColumns son las columnas que lee scanUser, en el mismo orden.
+const userColumns = `id, username, password_hash, created_at, display_name, avatar_content_type, avatar_updated_at`
+
+func scanUser(row pgx.Row) (User, error) {
+	var u User
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.CreatedAt,
+		&u.DisplayName, &u.AvatarContentType, &u.AvatarUpdatedAt)
+	return u, err
+}
+
 type Repository struct {
 	pool *pgxpool.Pool
 }
@@ -26,12 +36,11 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 }
 
 func (r *Repository) Create(ctx context.Context, username, passwordHash string) (User, error) {
-	var u User
-	err := r.pool.QueryRow(ctx,
+	u, err := scanUser(r.pool.QueryRow(ctx,
 		`INSERT INTO users (username, password_hash) VALUES ($1, $2)
-		 RETURNING id, username, password_hash, created_at`,
+		 RETURNING `+userColumns,
 		username, passwordHash,
-	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.CreatedAt)
+	))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == uniqueViolationCode {
@@ -43,11 +52,10 @@ func (r *Repository) Create(ctx context.Context, username, passwordHash string) 
 }
 
 func (r *Repository) FindByID(ctx context.Context, id uuid.UUID) (User, error) {
-	var u User
-	err := r.pool.QueryRow(ctx,
-		`SELECT id, username, password_hash, created_at FROM users WHERE id = $1`,
+	u, err := scanUser(r.pool.QueryRow(ctx,
+		`SELECT `+userColumns+` FROM users WHERE id = $1`,
 		id,
-	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.CreatedAt)
+	))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return User{}, ErrNotFound
@@ -58,11 +66,42 @@ func (r *Repository) FindByID(ctx context.Context, id uuid.UUID) (User, error) {
 }
 
 func (r *Repository) FindByUsername(ctx context.Context, username string) (User, error) {
-	var u User
-	err := r.pool.QueryRow(ctx,
-		`SELECT id, username, password_hash, created_at FROM users WHERE username = $1`,
+	u, err := scanUser(r.pool.QueryRow(ctx,
+		`SELECT `+userColumns+` FROM users WHERE username = $1`,
 		username,
-	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.CreatedAt)
+	))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return User{}, ErrNotFound
+		}
+		return User{}, err
+	}
+	return u, nil
+}
+
+// UpdateDisplayName guarda el nombre visible (nil lo quita: se vuelve a mostrar
+// el username). El username y las credenciales nunca se tocan.
+func (r *Repository) UpdateDisplayName(ctx context.Context, id uuid.UUID, displayName *string) (User, error) {
+	return r.updateReturning(ctx, id, `SET display_name = $2`, displayName)
+}
+
+// SetAvatar registra los metadatos de una foto ya guardada en disco.
+func (r *Repository) SetAvatar(ctx context.Context, id uuid.UUID, contentType string) (User, error) {
+	return r.updateReturning(ctx, id, `SET avatar_content_type = $2, avatar_updated_at = now()`, contentType)
+}
+
+// ClearAvatar quita los metadatos de la foto. Idempotente.
+func (r *Repository) ClearAvatar(ctx context.Context, id uuid.UUID) (User, error) {
+	return r.updateReturning(ctx, id, `SET avatar_content_type = NULL, avatar_updated_at = NULL`)
+}
+
+// updateReturning ejecuta un UPDATE de la propia fila del usuario (el id sale
+// siempre del token) y devuelve el resultado.
+func (r *Repository) updateReturning(ctx context.Context, id uuid.UUID, set string, args ...any) (User, error) {
+	u, err := scanUser(r.pool.QueryRow(ctx,
+		`UPDATE users `+set+` WHERE id = $1 RETURNING `+userColumns,
+		append([]any{id}, args...)...,
+	))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return User{}, ErrNotFound

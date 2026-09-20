@@ -189,9 +189,6 @@
   "settingsTitle": "Ajustes",
   "settingsAccount": "Cuenta",
   "settingsUser": "Usuario",
-  "settingsChangePassword": "Cambiar contraseña",
-  "settingsComingSoon": "Próximamente",
-  "profilePhotoSoon": "Foto de perfil (próximamente)",
   "profilePreferencesTitle": "Preferencias de cine",
   "profileEdit": "Editar",
   "profileNoPreferences": "Todavía no definiste tus gustos.",
@@ -233,5 +230,27 @@
   "unwatchConfirmAction": "Quitar de vistas",
   "profileWatchedEmpty": "Todavía no marcaste películas como vistas.",
   "feedbackInterested": "Me interesa",
-  "feedbackNotInterested": "No me interesa"
+  "feedbackNotInterested": "No me interesa",
+  "saveButton": "Guardar",
+  "profileEditTitle": "Editar perfil",
+  "profileEditTooltip": "Editar perfil",
+  "displayNameLabel": "Nombre visible",
+  "displayNameHelp": "Si lo dejas vacío se mostrará tu usuario.",
+  "displayNameTooLong": "Máximo {max} caracteres.",
+  "@displayNameTooLong": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "displayNameInvalid": "No puede incluir saltos de línea ni caracteres de control.",
+  "avatarUpload": "Subir foto",
+  "avatarChange": "Cambiar foto",
+  "avatarRemove": "Quitar foto",
+  "avatarHelp": "JPEG o PNG de hasta 2 MB.",
+  "avatarTooLarge": "La foto supera los 2 MB.",
+  "avatarUnsupported": "Elige una imagen JPEG o PNG válida.",
+  "avatarSaveError": "No se pudo guardar la foto. Inténtalo de nuevo.",
+  "profileSaveError": "No se pudo guardar tu perfil. Inténtalo de nuevo."
 }

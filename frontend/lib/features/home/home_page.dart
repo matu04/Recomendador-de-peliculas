@@ -9,6 +9,7 @@ import '../../l10n/app_localizations.dart';
 import '../auth/auth_controller.dart';
 import '../me/me.dart';
 import '../me/me_controller.dart';
+import '../profile/user_avatar.dart';
 import '../recommendations/recommendation_section.dart';
 import 'featured_section.dart';
 
@@ -19,16 +20,26 @@ class HomePage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final text = Theme.of(context).textTheme;
-    final username = ref.watch(authControllerProvider)?.username ?? '';
+    final sessionName = ref.watch(authControllerProvider)?.username ?? '';
     final me = ref.watch(meControllerProvider).value;
+    final name = me?.displayName ?? sessionName;
 
     return SafeArea(
       child: PageScroll(
         children: [
-          Text(
-            l10n.homeGreeting(username),
-            key: const Key('home_greeting'),
-            style: text.headlineMedium,
+          Row(
+            children: [
+              UserAvatar(key: const Key('home_avatar'), name: name, radius: 24),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Text(
+                  l10n.homeGreeting(name),
+                  key: const Key('home_greeting'),
+                  style: text.headlineMedium,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: AppSpacing.xs),
           Text(

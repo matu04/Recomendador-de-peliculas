@@ -19,6 +19,12 @@ func port() string {
 	return getEnv("API_PORT", "8080")
 }
 
+// avatarDir es el directorio (un volumen de Docker) donde se guardan las fotos de
+// perfil.
+func avatarDir() string {
+	return getEnv("AVATAR_DIR", "/data/avatars")
+}
+
 func postgresDSN() string {
 	u := url.URL{
 		Scheme: "postgres",

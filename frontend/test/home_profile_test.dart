@@ -357,13 +357,16 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('settings_username')), findsOneWidget);
-        expect(find.text('Cambiar contraseña'), findsOneWidget);
-        expect(find.text('Próximamente'), findsOneWidget);
+        // La contraseña no se puede cambiar en esta versión: no hay aviso ni
+        // placeholder de "próximamente".
+        expect(find.text('Cambiar contraseña'), findsNothing);
+        expect(find.text('Próximamente'), findsNothing);
 
         await tester.tap(find.text('English'));
         await tester.pumpAndSettle();
         expect(find.text('Sign out'), findsOneWidget);
-        expect(find.text('Change password'), findsOneWidget);
+        expect(find.text('Change password'), findsNothing);
+        expect(find.text('Coming soon'), findsNothing);
 
         await tester.tap(find.byKey(const Key('logout_button')));
         await tester.pumpAndSettle();
