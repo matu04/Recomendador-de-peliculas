@@ -77,7 +77,7 @@ traducciones. Redis solo coordina trabajo pendiente: no es fuente de verdad.
 
 | Tecnología | Uso en Movienight | Por qué |
 |---|---|---|
-| **Flutter Web** (Riverpod, go_router) | Toda la interfaz. Riverpod gestiona el estado; go_router, la navegación. | Un código base con opción a iOS/Android (Docker compila solo la versión Web). |
+| **Flutter** (Riverpod, go_router) | Toda la interfaz. Riverpod gestiona el estado; go_router, la navegación. | Un único código base pensado para portabilidad: `lib/` no depende de Web, así que llegar a iOS/Android es un ajuste menor, no una reescritura (ver sección 7). Docker Compose compila y sirve solo la versión Web. |
 | **Go** (`net/http`) | API y worker como dos ejecutables del mismo módulo, organizados por funcionalidad. | Binarios livianos, goroutines para el worker y biblioteca estándar suficiente: sin framework web. |
 | **PostgreSQL 16** (pgx) | Fuente de verdad. Restricciones: `username` único, un like por usuario/película, una recomendación por solicitud, enum de estados. | Integridad transaccional: la recomendación y `COMPLETED` se guardan en una sola transacción. |
 | **Redis 7** | Cola con dos listas (`recommendations:pending` / `:processing`) mediante `BLMOVE`; caché de géneros compartida entre API y worker. | Cola simple con reserva atómica del mensaje, sin un broker adicional. |
@@ -314,7 +314,16 @@ docker compose -f docker-compose.yml -f docker-compose.fake.yml up --build
   roles, OAuth ni cambio de contraseña.
 - **Fotos de perfil.** Solo JPEG/PNG de hasta 2 MiB, guardadas sin reprocesar:
   pueden conservar metadatos EXIF.
-- **Entorno local.** Sin HTTPS ni preparación para exposición pública. Docker
-  compila y sirve solo la versión Web (el proyecto Flutter incluye iOS/Android).
+- **Entorno local.** Sin HTTPS ni preparación para exposición pública.
+- **Portabilidad a iOS/Android, a un ajuste de distancia.** El código de
+  `lib/` es el mismo para las tres plataformas —no depende de nada propio de
+  Web— y las carpetas `ios/`/`android/` ya están generadas: la elección de
+  Flutter se pensó con esto en mente. Docker Compose hoy solo compila y sirve
+  la versión Web; para generar un `.apk`/`.ipa` faltan dos ajustes menores, no
+  cambios de arquitectura: pasar `apiBaseUrl` (`lib/core/providers.dart`) de
+  la ruta relativa `/api/v1` a una URL absoluta (`--dart-define=API_BASE_URL=...`)
+  con la API publicada en una dirección alcanzable desde el dispositivo (hoy
+  solo en `127.0.0.1`), y declarar en iOS los permisos de fotos/cámara para la
+  foto de perfil. Esa compilación no se hizo ni se verificó en este entorno.
 - **Calidad de la recomendación.** Depende del modelo de Groq; el sistema valida
   la película contra TMDB pero no garantiza que sea la mejor opción.
